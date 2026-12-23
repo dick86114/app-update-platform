@@ -704,8 +704,9 @@ func platformOrder(platform string) int {
 	}
 }
 
-// buildLandingPage gathers the current stable (or fallback channel) latest
-// manifest per platform and the history of that channel.
+// buildLandingPage gathers the current stable latest manifest per platform and
+// the stable history. Only the stable channel is ever shown publicly; beta and
+// other channels remain publishable and readable through the manifest API.
 func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error) {
 	name := s.cfg.ProductNames[product]
 	if name == "" {
@@ -742,7 +743,7 @@ func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error
 	})
 
 	for _, platform := range platforms {
-		channel, latest, ok, err := s.pickLatestManifest(product, platform)
+		latest, ok, err := s.pickLatestManifest(product, platform)
 		if err != nil {
 			return page, err
 		}
@@ -751,7 +752,7 @@ func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error
 		}
 		p := landing.Platform{
 			Platform:       platform,
-			Channel:        channel,
+			Channel:        manifest.ChannelStable,
 			Version:        latest.Version,
 			VersionCode:    latest.VersionCode,
 			PublishedAt:    latest.PublishedAt,
@@ -770,7 +771,7 @@ func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error
 				p.APK = &latest.Assets[0]
 			}
 		}
-		history, err := s.listHistory(product, platform, channel, latest.Version, baseURL)
+		history, err := s.listHistory(product, platform, manifest.ChannelStable, latest.Version, baseURL)
 		if err != nil {
 			return page, err
 		}
@@ -780,57 +781,33 @@ func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error
 	return page, nil
 }
 
-// pickLatestManifest selects the channel shown on the landing page: "stable"
-// when it has a latest.json, otherwise the first channel (alphabetically)
-// that has one.
-func (s *Service) pickLatestManifest(product, platform string) (channel string, m manifest.Manifest, ok bool, err error) {
-	platformDir, err := safeJoin(s.cfg.DataDir, "manifests", product, platform)
+// pickLatestManifest returns the stable channel's latest manifest for
+// product/platform. Other channels (beta, preview, ...) are never shown on the
+// public landing page; when stable has no latest.json the platform is omitted
+// (and the page renders an empty state if no platform has a stable release).
+func (s *Service) pickLatestManifest(product, platform string) (m manifest.Manifest, ok bool, err error) {
+	var zero manifest.Manifest
+	path, err := s.manifestLatestFile(product, platform, manifest.ChannelStable)
 	if err != nil {
-		return "", m, false, err
+		return zero, false, err
 	}
-	entries, err := os.ReadDir(platformDir)
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return zero, false, nil
+	}
 	if err != nil {
-		return "", m, false, err
+		return zero, false, err
 	}
-	var channels []string
-	for _, e := range entries {
-		if e.IsDir() && manifest.ValidChannel(e.Name()) {
-			channels = append(channels, e.Name())
-		}
+	parsed, perr := manifest.ParseManifest(data)
+	if perr != nil {
+		s.log.Warn("skipping corrupt latest manifest", "product", product, "platform", platform, "channel", manifest.ChannelStable, "error", perr)
+		return zero, false, nil
 	}
-	sort.Slice(channels, func(i, j int) bool {
-		if channels[i] == manifest.ChannelStable {
-			return true
-		}
-		if channels[j] == manifest.ChannelStable {
-			return false
-		}
-		return channels[i] < channels[j]
-	})
-	for _, ch := range channels {
-		path, err := s.manifestLatestFile(product, platform, ch)
-		if err != nil {
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", m, false, err
-		}
-		parsed, perr := manifest.ParseManifest(data)
-		if perr != nil {
-			s.log.Warn("skipping corrupt latest manifest", "product", product, "platform", platform, "channel", ch, "error", perr)
-			continue
-		}
-		if parsed.Product != product || parsed.Platform != platform || parsed.Channel != ch {
-			s.log.Warn("skipping mismatched latest manifest", "product", product, "platform", platform, "channel", ch)
-			continue
-		}
-		return ch, parsed, true, nil
+	if parsed.Product != product || parsed.Platform != platform || parsed.Channel != manifest.ChannelStable {
+		s.log.Warn("skipping mismatched latest manifest", "product", product, "platform", platform, "channel", manifest.ChannelStable)
+		return zero, false, nil
 	}
-	return "", m, false, nil
+	return parsed, true, nil
 }
 
 const maxHistoryEntries = 50
