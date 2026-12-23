@@ -21,7 +21,8 @@ Two deployment flavours are supported for the same Go service and the same
 - **systemd binary** (sections 3–4 + 5) — the original setup;
 - **Docker Compose** (section 4.1) — hardened container built from the
   repository's root `Dockerfile`, with the same OpenResty template or a
-  single reverse-proxy mode (`DIST_SERVE_STATIC=true`).
+  single reverse-proxy mode (`DIST_SERVE_STATIC=true`). The same image can
+  also be pulled from Docker Hub instead of built locally (section 4.2).
 
 Pick one per host; do not run both against the same `/srv/app-dist` and port
 at the same time.
@@ -208,7 +209,8 @@ Never commit it — `*.env` is gitignored (only `*.env.example` is tracked).
 
 ### 4.1.2 Build and start
 
-From the repository root:
+To run a prebuilt image published to Docker Hub instead of building locally,
+see section 4.2. To build locally, from the repository root:
 
 ```bash
 # Optional: stamp the binary, startup log and OCI label with a version
@@ -413,6 +415,9 @@ docker compose -f deploy/docker-compose.yml ps
 curl -fsS http://127.0.0.1:8081/api/v1/health
 ```
 
+To update from a published Docker Hub image instead of rebuilding locally, see
+section 4.2.3 (`pull` + `up -d --no-build` with an explicit `DIST_IMAGE_TAG`).
+
 `up -d --build` rebuilds the image and recreates the changed container; the
 bind-mounted `/srv/app-dist` and `deploy/dist-publisher.env` are untouched, so
 manifests, installers, landing pages and token hashes are preserved. Downtime
@@ -461,6 +466,11 @@ docker compose -f deploy/docker-compose.yml up -d --no-build
     docker compose -f deploy/docker-compose.yml up -d --build
   # or, with an image you tagged earlier:
   DIST_IMAGE_TAG="v0.0.1" docker compose -f deploy/docker-compose.yml up -d --no-build
+  # or, with a published Docker Hub image (section 4.2.3):
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="0.1.0" \
+    docker compose -f deploy/docker-compose.yml pull && \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="0.1.0" \
+    docker compose -f deploy/docker-compose.yml up -d --no-build
   ```
 
   Then verify `curl -fsS http://127.0.0.1:8081/api/v1/health`. Manifests are
@@ -475,6 +485,155 @@ docker compose -f deploy/docker-compose.yml up -d --no-build
 
   `/srv/app-dist` and `deploy/dist-publisher.env` remain for inspection or a
   later re-enable; remove the OpenResty config per section 8 if it was added.
+
+## 4.2 Docker Hub image publishing and pull-based deployment
+
+The GitHub Actions workflow
+[`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml)
+builds the root `Dockerfile` for `linux/amd64` and `linux/arm64` and publishes
+the image to Docker Hub as:
+
+```
+<DOCKERHUB_USERNAME>/app-update-platform:<version>
+<DOCKERHUB_USERNAME>/app-update-platform:latest    # stable versions only
+```
+
+`<DOCKERHUB_USERNAME>` is supplied by a repository secret — no Docker Hub
+username is hardcoded in the repository. The image is the same root
+`Dockerfile` used by section 4.1 (with the `VERSION` build-arg set to the
+published version), so runtime user, hardening, healthcheck and labels are
+identical. On the ECS you can then pull a published image instead of building
+locally.
+
+### 4.2.1 One-time GitHub Secrets configuration (owner)
+
+In the GitHub repository go to **Settings → Secrets and variables → Actions →
+New repository secret** and add:
+
+| Secret | Value | Notes |
+| --- | --- | --- |
+| `DOCKERHUB_USERNAME` | Docker Hub username (the namespace that owns the image) | Also forms the image repository prefix: `<username>/app-update-platform` |
+| `DOCKERHUB_TOKEN` | Docker Hub **Access Token** with **Read & Write** permission | Docker Hub → Account Settings → Security → New Access Token → Access permissions: **Read & Write**. Do not use the account password. |
+
+No other secrets are needed. The workflow uses `permissions: contents: read`
+and never echoes secret values. The image name is built from
+`secrets.DOCKERHUB_USERNAME` in job-level `env` inside the `build` and `merge`
+jobs (it is never passed through job outputs, which GitHub skips for values
+containing secrets). If either secret is missing, the `prepare` job fails with
+a clear `::error::` annotation before any build starts.
+
+### 4.2.2 Publish a release
+
+Two triggers are supported:
+
+- **Tag push** (preferred): push a `v*` tag; the version is the tag with the
+  leading `v` removed:
+
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  # or push all local tags: git push --tags
+  ```
+
+- **Manual dispatch**: GitHub → **Actions** → **Docker publish** → **Run
+  workflow** → enter `version` (for example `0.1.0` or `1.2.3-rc.1`; a leading
+  `v` is accepted and stripped) → **Run workflow**.
+
+Version and tag rules:
+
+- `version` must match `X.Y.Z` or `X.Y.Z-<prerelease>` (for example `0.1.0`,
+  `1.2.3-rc.1`, `2.0.0-beta.2`); anything else fails in `prepare`.
+- **Prerelease versions (containing `-`) push only `<version>`** — they never
+  update `latest`.
+- Stable versions (`X.Y.Z`) push both `<version>` and `latest`.
+
+Pipeline:
+
+1. `test` (gate) — runs `go vet ./...` and `go test -race -count=1 ./...` in
+   `server/`. `build` and `merge` require it.
+2. `prepare` — validates the version/tag and both secrets; exports only
+   non-secret values (`version`, `latest`, `prerelease`).
+3. `build` — matrix: `linux/amd64` on `ubuntu-latest`, `linux/arm64` on
+   `ubuntu-24.04-arm`; `docker/setup-buildx-action` + `docker/login-action`
+   (registry `docker.io`) + `docker/build-push-action` (context: repository
+   root, file: `Dockerfile`, build-arg `VERSION=<version>`, `push: true`)
+   pushing each architecture by digest (`push-by-digest=true`,
+   `name-canonical=true`) and uploading the digest artifact.
+4. `merge` — downloads both digests, validates the `sha256:<64 hex>` format,
+   creates the multi-arch manifest with `docker buildx imagetools create -t
+   ...:<version> [-t ...:latest]`, and verifies it with `docker buildx
+   imagetools inspect` (both `linux/amd64` and `linux/arm64` present).
+
+`concurrency` serialises runs in the `docker-publish` group without cancelling
+an in-flight publish (`cancel-in-progress: false`).
+
+### 4.2.3 Pull and deploy on the ECS (no local build)
+
+`deploy/docker-compose.yml` resolves the image as:
+
+```yaml
+image: ${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}
+```
+
+- `DIST_IMAGE_REPO` defaults to `app-update-platform/dist-publisher`, a
+  placeholder that only matches the local `--build` flow; it is **not** the
+  Docker Hub image name. Set it to `<DOCKERHUB_USERNAME>/app-update-platform`
+  to use a published image.
+- `DIST_IMAGE_TAG` defaults to `latest`; pin an explicit published version
+  (`0.1.0`, `1.2.3-rc.1`, …) for production so upgrades are deliberate.
+- The `build:` block stays in the compose file for the local build workflow;
+  `--no-build` (after a `pull`) ensures compose uses the pulled image.
+
+From the repository checkout on the ECS (with `deploy/dist-publisher.env`
+prepared as in 4.1.1):
+
+```bash
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml pull
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml up -d --no-build
+
+docker compose -f deploy/docker-compose.yml ps
+curl -fsS http://127.0.0.1:8081/api/v1/health
+docker logs dist-publisher 2>&1 | grep 'version='
+```
+
+One-liner form:
+
+```bash
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml pull && \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml up -d --no-build
+```
+
+Notes:
+
+- Public Docker Hub repositories pull anonymously. If you make the Docker Hub
+  repository private or hit anonymous pull rate limits, run
+  `docker login docker.io` on the ECS first (username `DOCKERHUB_USERNAME`,
+  password `DOCKERHUB_TOKEN`).
+- To avoid retyping the variables, put `DIST_IMAGE_REPO=...` and
+  `DIST_IMAGE_TAG=...` in `deploy/.env` (gitignored).
+- `pull` and `up -d --no-build` leave the bind-mounted `/srv/app-dist` and
+  `deploy/dist-publisher.env` untouched, so manifests, installers, landing
+  pages and token hashes are preserved.
+- **Local build remains supported**: `docker compose -f
+  deploy/docker-compose.yml up -d --build` (section 4.1.2) still builds the
+  root `Dockerfile` locally and tags it as
+  `${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}`.
+- **Rollback**: set `DIST_IMAGE_TAG` to a previously published version and
+  repeat `pull` + `up -d --no-build`; a locally built/tagged image still works
+  with `up -d --no-build` (4.1.6).
+- **Prerelease tags** (`1.2.3-rc.1`) never move `latest`; deploy them only by
+  explicit `DIST_IMAGE_TAG=1.2.3-rc.1`.
+
+### 4.2.4 Rotating the Docker Hub token
+
+Create a new Read & Write access token in Docker Hub, update the
+`DOCKERHUB_TOKEN` repository secret in GitHub, re-run `docker login docker.io`
+on the ECS if it was logged in, then revoke the old token. The dist-publisher
+publish token (`DIST_PUBLISH_TOKEN`) is unrelated — see section 9.
 
 ## 5. OpenResty (additive, with backup)
 
@@ -702,3 +861,8 @@ For a Docker Compose deployment the service step is
 | Docker: `/api/` 502 from OpenResty in a container | `127.0.0.1:8081` there is the OpenResty container; use a shared Docker network and proxy to `http://dist-publisher:8081` (section 4.1.4) or `network_mode: host` |
 | Docker option ②: `/manifests/` 404 on 8081 | Set `DIST_SERVE_STATIC=true` in `deploy/dist-publisher.env` and `docker compose -f deploy/docker-compose.yml up -d --force-recreate` |
 | Docker: token change has no effect | `up -d --force-recreate` (or `up -d`) after editing env; `restart` does not reload `env_file` |
+| Docker Hub publish: `prepare` fails with `::error::Repository secret ... is not configured` | Add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (Read & Write) under Settings → Secrets and variables → Actions (section 4.2.1) |
+| Docker Hub publish: `Invalid version` in `prepare` | Version must be `X.Y.Z` or `X.Y.Z-prerelease`; for tag pushes the tag must start with `v` (e.g. `v0.1.0`) |
+| Docker Hub publish: arm64 build queued/failed on `ubuntu-24.04-arm` | `ubuntu-24.04-arm` requires a public repository; for a private repo switch the arm64 matrix entry to `ubuntu-latest` and add `docker/setup-qemu-action` |
+| Docker Hub pull: `pull access denied` / `manifest unknown` | Check `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/app-update-platform` and `DIST_IMAGE_TAG` matches a published tag (`latest` only exists after a stable publish); for a private Docker Hub repo run `docker login docker.io` first |
+| Docker Hub pull: `up` tries to build instead of using the pulled image | Use `up -d --no-build` (the compose file keeps the `build:` block for local builds) and pass the same `DIST_IMAGE_REPO`/`DIST_IMAGE_TAG` to both `pull` and `up` |
