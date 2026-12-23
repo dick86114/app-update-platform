@@ -583,30 +583,196 @@ func TestPublishConflictAndAllowReplace(t *testing.T) {
 		t.Errorf("latest sha after manifest allowReplace = %q", got.Assets[0].SHA256)
 	}
 
-	// allowReplace + historical=true replaces version content but does not
-	// move latest.json.
+	// allowReplace + historical=true targeting the version currently
+	// referenced by latest.json must be rejected: overwriting the files while
+	// leaving latest.json unchanged would make clients download bytes that
+	// fail the sha256 check declared in latest.json.
 	env.svc.now = func() time.Time { return t2.Add(2 * time.Hour) }
 	dataD := []byte("version 1 content D historical replace")
 	mD := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataD))
 	mD.Notes = "fourth notes"
+	versionBefore := append([]byte(nil), env.readFile("manifests", "mytoken", "mac", "stable", "versions", "1.0.0.json")...)
+	latestBefore := append([]byte(nil), env.readFile("manifests", "mytoken", "mac", "stable", "latest.json")...)
+	landingBefore := env.landingHTML("mytoken")
 	status, _, body = sendPublish(t, env, multipartOpts{
 		token:    testTokenMyToken,
 		manifest: mD,
 		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataD}},
 		fields:   map[string]string{"allowReplace": "true", "historical": "true"},
 	})
+	expectError(t, status, body, 409, "latest_version_conflict")
+	if got, _ := os.ReadFile(assetPath); !bytes.Equal(got, dataC) {
+		t.Error("rejected historical allowReplace overwrote the asset file")
+	}
+	if got, _ := os.ReadFile(versionPath); !bytes.Equal(got, versionBefore) {
+		t.Error("rejected historical allowReplace modified the version manifest")
+	}
+	if got, _ := os.ReadFile(latestPath); !bytes.Equal(got, latestBefore) {
+		t.Error("rejected historical allowReplace modified latest.json")
+	}
+	if env.landingHTML("mytoken") != landingBefore {
+		t.Error("rejected historical allowReplace changed the landing page")
+	}
+	env.assertTmpEmpty()
+
+	// The same guard applies when the flags are sent inside the manifest JSON.
+	mDFlags := mD
+	mDFlags.AllowReplace = true
+	mDFlags.Historical = true
+	status, _, body = publishFiles(t, env, testTokenMyToken, mDFlags, dataD)
+	expectError(t, status, body, 409, "latest_version_conflict")
+	if got, _ := os.ReadFile(assetPath); !bytes.Equal(got, dataC) {
+		t.Error("manifest-flag historical allowReplace overwrote the asset file")
+	}
+	if got, _ := os.ReadFile(latestPath); !bytes.Equal(got, latestBefore) {
+		t.Error("manifest-flag historical allowReplace modified latest.json")
+	}
+	env.assertTmpEmpty()
+}
+
+func TestHistoricalAllowReplaceNonLatestAndCrossChannelGuard(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.svc.now = func() time.Time { return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC) }
+
+	dataA := []byte("guard v1 content A")
+	dataB := []byte("guard v2 content B")
+	m1 := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataA))
+	if status, _, body := publishFiles(t, env, testTokenMyToken, m1, dataA); status != 201 {
+		t.Fatalf("publish 1.0.0 status = %d body=%s", status, body)
+	}
+	m2 := macManifest("2.0.0", assetFor("arm64", "App-2.0.0.dmg", dataB))
+	if status, _, body := publishFiles(t, env, testTokenMyToken, m2, dataB); status != 201 {
+		t.Fatalf("publish 2.0.0 status = %d body=%s", status, body)
+	}
+
+	// 1) historical + allowReplace on a non-latest version remains allowed.
+	dataC := []byte("guard v1 content C replaced historical")
+	m1c := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataC))
+	m1c.Notes = "replaced historical 1.0.0"
+	status, _, body := sendPublish(t, env, multipartOpts{
+		token:    testTokenMyToken,
+		manifest: m1c,
+		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataC}},
+		fields:   map[string]string{"allowReplace": "true", "historical": "true"},
+	})
 	if status != 201 {
-		t.Fatalf("historical allowReplace status = %d body=%s", status, body)
+		t.Fatalf("historical allowReplace non-latest status = %d body=%s", status, body)
 	}
 	resp := decodePublishResponse(t, body)
 	if resp.ManifestURL != testBaseURL+"/manifests/mytoken/mac/stable/versions/1.0.0.json" {
 		t.Errorf("historical manifestURL = %q", resp.ManifestURL)
 	}
-	if got := env.latest("mytoken", "mac", "stable"); got.Assets[0].SHA256 != sha256Hex(dataC) {
-		t.Error("historical allowReplace updated latest.json")
+	if got := env.latest("mytoken", "mac", "stable"); got.Version != "2.0.0" {
+		t.Errorf("latest moved to %q after non-latest historical replace", got.Version)
 	}
-	if got := env.versionManifest("mytoken", "mac", "stable", "1.0.0"); got.Assets[0].SHA256 != sha256Hex(dataD) || got.Notes != "fourth notes" {
-		t.Errorf("version manifest not replaced: %+v", got)
+	if got := env.versionManifest("mytoken", "mac", "stable", "1.0.0"); got.Assets[0].SHA256 != sha256Hex(dataC) || got.Notes != "replaced historical 1.0.0" {
+		t.Errorf("non-latest version manifest not replaced: %+v", got)
+	}
+	if got := env.readFile("files", "mytoken", "mac", "1.0.0", "App-1.0.0.dmg"); !bytes.Equal(got, dataC) {
+		t.Error("non-latest historical asset file not replaced")
+	}
+	// latest.json and its file still agree.
+	latest := env.latest("mytoken", "mac", "stable")
+	latestFile := env.readFile("files", "mytoken", "mac", "2.0.0", "App-2.0.0.dmg")
+	if latest.Assets[0].SHA256 != sha256Hex(latestFile) || latest.Assets[0].Size != int64(len(latestFile)) {
+		t.Errorf("latest.json inconsistent with file after non-latest historical replace")
+	}
+	env.assertTmpEmpty()
+
+	// 2) Another channel's latest.json references version 1.0.0 (beta).
+	mBeta := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataC))
+	mBeta.Channel = "beta"
+	if status, _, body := publishFiles(t, env, testTokenMyToken, mBeta, dataC); status != 201 {
+		t.Fatalf("beta publish status = %d body=%s", status, body)
+	}
+	if got := env.latest("mytoken", "mac", "beta"); got.Version != "1.0.0" {
+		t.Fatalf("beta latest = %+v", got)
+	}
+	dataE := []byte("guard v1 content E (conflicts with beta latest)")
+	mStableE := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataE))
+	mStableE.Notes = "e"
+
+	// Even though stable's latest is 2.0.0, beta's latest points at 1.0.0, so
+	// a historical replace on stable 1.0.0 is rejected.
+	status, _, body = sendPublish(t, env, multipartOpts{
+		token:    testTokenMyToken,
+		manifest: mStableE,
+		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataE}},
+		fields:   map[string]string{"allowReplace": "true", "historical": "true"},
+	})
+	expectError(t, status, body, 409, "latest_version_conflict")
+
+	// A non-historical replace on stable would update stable's latest (which
+	// is 2.0.0), not beta's, so it is rejected as a cross-channel file conflict.
+	status, _, body = sendPublish(t, env, multipartOpts{
+		token:    testTokenMyToken,
+		manifest: mStableE,
+		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataE}},
+		fields:   map[string]string{"allowReplace": "true"},
+	})
+	expectError(t, status, body, 409, "file_conflict")
+
+	if got := env.readFile("files", "mytoken", "mac", "1.0.0", "App-1.0.0.dmg"); !bytes.Equal(got, dataC) {
+		t.Error("rejected cross-channel replace modified the shared file")
+	}
+	if got := env.latest("mytoken", "mac", "beta"); got.Assets[0].SHA256 != sha256Hex(dataC) {
+		t.Error("rejected replace changed beta latest.json")
+	}
+	if got := env.versionManifest("mytoken", "mac", "stable", "1.0.0"); got.Assets[0].SHA256 != sha256Hex(dataC) {
+		t.Error("rejected replace changed stable 1.0.0 manifest")
+	}
+	env.assertTmpEmpty()
+}
+
+func TestHistoricalPublishGuardWhenVersionManifestMissing(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.svc.now = func() time.Time { return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC) }
+	dataA := []byte("missing manifest guard content A")
+	mA := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataA))
+	if status, _, body := publishFiles(t, env, testTokenMyToken, mA, dataA); status != 201 {
+		t.Fatalf("publish status = %d body=%s", status, body)
+	}
+	versionPath := filepath.Join(env.cfg.DataDir, "manifests", "mytoken", "mac", "stable", "versions", "1.0.0.json")
+	if err := os.Remove(versionPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// A historical publish with different content for a version still
+	// referenced by latest.json is rejected even when versions/1.0.0.json is
+	// missing (existing == nil).
+	dataF := []byte("missing manifest guard content F")
+	mF := macManifest("1.0.0", assetFor("arm64", "App-1.0.0.dmg", dataF))
+	status, _, body := sendPublish(t, env, multipartOpts{
+		token:    testTokenMyToken,
+		manifest: mF,
+		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataF}},
+		fields:   map[string]string{"historical": "true"},
+	})
+	expectError(t, status, body, 409, "latest_version_conflict")
+	if got := env.readFile("files", "mytoken", "mac", "1.0.0", "App-1.0.0.dmg"); !bytes.Equal(got, dataA) {
+		t.Error("rejected historical publish overwrote file")
+	}
+	if got := env.latest("mytoken", "mac", "stable"); got.Assets[0].SHA256 != sha256Hex(dataA) {
+		t.Error("rejected historical publish changed latest.json")
+	}
+	env.assertTmpEmpty()
+
+	// The same historical publish with identical content is a safe repair of
+	// the missing version manifest and does not touch latest.json.
+	status, _, body = sendPublish(t, env, multipartOpts{
+		token:    testTokenMyToken,
+		manifest: mA,
+		files:    []testFilePart{{field: "asset-0", filename: "App-1.0.0.dmg", data: dataA}},
+		fields:   map[string]string{"historical": "true"},
+	})
+	if status != 201 {
+		t.Fatalf("identical historical repair status = %d body=%s", status, body)
+	}
+	if got := env.versionManifest("mytoken", "mac", "stable", "1.0.0"); got.Assets[0].SHA256 != sha256Hex(dataA) {
+		t.Errorf("version manifest not repaired: %+v", got)
+	}
+	if got := env.latest("mytoken", "mac", "stable"); got.Version != "1.0.0" || got.Assets[0].SHA256 != sha256Hex(dataA) {
+		t.Errorf("latest changed during repair: %+v", got)
 	}
 	env.assertTmpEmpty()
 }

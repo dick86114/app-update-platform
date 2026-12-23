@@ -241,6 +241,11 @@ func (s *Service) Publish(in PublishInput) (PublishResult, error) {
 			m.PublishedAt = existing.PublishedAt
 			// allowReplace may be used to repair a tampered/missing file for
 			// the same content; without it a differing file is a conflict.
+			if v.AllowReplace {
+				if err := s.guardLatestConsistency(v, candidate); err != nil {
+					return zero, err
+				}
+			}
 			if err := s.commit(v, m, in.Assets, in.BaseURL, v.AllowReplace); err != nil {
 				return zero, err
 			}
@@ -250,17 +255,111 @@ func (s *Service) Publish(in PublishInput) (PublishResult, error) {
 			return zero, apiErr(http.StatusConflict, "version_conflict",
 				"version %s already exists with different content; set allowReplace=true to replace it", v.Version)
 		}
-		// Explicit replacement: files may be overwritten.
+		// Explicit replacement: files may be overwritten, but never in a way
+		// that leaves a latest.json pointer referencing different bytes.
+		if err := s.guardLatestConsistency(v, candidate); err != nil {
+			return zero, err
+		}
 		if err := s.commit(v, candidate, in.Assets, in.BaseURL, true); err != nil {
 			return zero, err
 		}
 		return s.result(201, candidate, in.BaseURL, v.Historical), nil
 	}
 
+	// New version for this channel: it may still collide with another
+	// channel's version manifest or a latest.json that references the same
+	// version (e.g. after a repaired/deleted version manifest).
+	if err := s.guardLatestConsistency(v, candidate); err != nil {
+		return zero, err
+	}
 	if err := s.commit(v, candidate, in.Assets, in.BaseURL, v.AllowReplace); err != nil {
 		return zero, err
 	}
 	return s.result(201, candidate, in.BaseURL, v.Historical), nil
+}
+
+type latestReference struct {
+	channel  string
+	manifest manifest.Manifest
+}
+
+// latestReferences returns every channel whose latest.json points at version
+// for this product/platform.
+func (s *Service) latestReferences(product, platform, version string) ([]latestReference, error) {
+	platformDir, err := safeJoin(s.cfg.DataDir, "manifests", product, platform)
+	if err != nil {
+		return nil, err
+	}
+	channels, err := os.ReadDir(platformDir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var refs []latestReference
+	for _, ch := range channels {
+		if !ch.IsDir() || !manifest.ValidChannel(ch.Name()) {
+			continue
+		}
+		path, err := s.manifestLatestFile(product, platform, ch.Name())
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		m, perr := manifest.ParseManifest(data)
+		if perr != nil {
+			s.log.Warn("skipping corrupt latest manifest", "product", product, "platform", platform, "channel", ch.Name(), "error", perr)
+			continue
+		}
+		if m.Product == product && m.Platform == platform && m.Channel == ch.Name() && m.Version == version {
+			refs = append(refs, latestReference{channel: ch.Name(), manifest: m})
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].channel < refs[j].channel })
+	return refs, nil
+}
+
+// guardLatestConsistency protects the invariant that every latest.json always
+// matches the bytes on disk. Changing the content of a version that a
+// latest.json points at is only safe when this publish also updates that
+// latest.json (a non-historical publish on the same channel) or when the new
+// content is identical to what latest.json already declares.
+//
+// In particular, historical=true + allowReplace=true on the version currently
+// referenced by latest.json is rejected with 409 latest_version_conflict
+// instead of overwriting files that latest.json still describes with the old
+// sha256/size.
+func (s *Service) guardLatestConsistency(v manifest.ValidatedPublish, candidate manifest.Manifest) error {
+	refs, err := s.latestReferences(v.Product, v.Platform, v.Version)
+	if err != nil {
+		return errInternal("scan latest manifests: %v", err)
+	}
+	for _, ref := range refs {
+		if ref.channel == v.Channel && !v.Historical {
+			continue // commit atomically updates this channel's latest.json
+		}
+		if contentEqual(ref.manifest, candidate) {
+			continue // identical content; files stay consistent with latest.json
+		}
+		if v.Historical {
+			return apiErr(http.StatusConflict, "latest_version_conflict",
+				"version %s is currently referenced by latest.json of channel %q; replacing its content with historical=true would leave latest.json inconsistent — publish without historical=true on channel %q (or roll back first)",
+				v.Version, ref.channel, ref.channel)
+		}
+		// Non-historical publish on another channel cannot update ref.channel's
+		// latest.json, and files are shared across channels.
+		return apiErr(http.StatusConflict, "file_conflict",
+			"version %s is referenced by latest.json of channel %q with different content; publish that channel or roll back first",
+			v.Version, ref.channel)
+	}
+	return nil
 }
 
 // commit preflights file conflicts, moves uploaded temp files into place and
@@ -496,6 +595,14 @@ func semanticallyEqual(a, b manifest.Manifest) bool {
 		}
 	}
 	return true
+}
+
+// contentEqual compares manifest content ignoring the channel (files and
+// assets are shared across channels for a given version) as well as
+// publishedAt and derived URLs.
+func contentEqual(a, b manifest.Manifest) bool {
+	a.Channel = b.Channel
+	return semanticallyEqual(a, b)
 }
 
 func equalStringPtr(a, b *string) bool {

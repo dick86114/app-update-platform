@@ -189,10 +189,24 @@ Processing semantics:
      `historical=true`.
    - If it exists with different content and `allowReplace` is not set:
      `409 version_conflict`, nothing is modified.
-   - If `allowReplace` is set: files are overwritten (unless another channel's
-     manifest for the same version references different content →
-     `409 file_conflict`), the version manifest is rewritten with a new
-     `publishedAt`, and `latest.json` is refreshed unless `historical=true`.
+   - If `allowReplace` is set: files are overwritten, the version manifest is
+     rewritten with a new `publishedAt`, and `latest.json` is refreshed unless
+     `historical=true`. To preserve the invariant that every `latest.json`
+     matches the bytes on disk:
+     - `historical=true` + `allowReplace=true` targeting a version currently
+       referenced by **any** `latest.json` for the same product/platform (the
+       same channel or another channel) is rejected with
+       `409 latest_version_conflict`; nothing is modified. Publish without
+       `historical=true` on that channel (so `latest.json` is updated
+       atomically) or roll back first.
+     - A non-historical publish on the same channel is allowed: it atomically
+       updates that channel's `latest.json` together with the files.
+     - Replacing content that another channel's `latest.json` references is
+       rejected with `409 file_conflict` (files are shared across channels).
+     - Replacing a version that no `latest.json` references (e.g. an older
+       historical version) is allowed with `historical=true` + `allowReplace`.
+     - A replacement whose content is identical to what the referencing
+       `latest.json` already declares is allowed (no byte change).
    - A differing pre-existing file for a new version (e.g. orphan or another
      channel) also yields `409 file_conflict` unless `allowReplace` applies.
 4. Regenerate `public/p/<product>/index.html` atomically.
@@ -222,6 +236,12 @@ Processing semantics:
 For `historical=true`, `manifestURL` points at `versions/<version>.json` because
 `latest.json` is intentionally left untouched. `versionManifestURL` is always
 the version manifest URL.
+
+Invariant: after every successful publish or rollback, every `latest.json` and
+the files under `files/...` it points at have matching `sha256`/`size` values.
+`historical=true` never moves `latest.json`, so it cannot change the content of
+a version a `latest.json` references; such a request returns
+`409 latest_version_conflict` before any file or pointer is modified.
 
 ## 6. Rollback API
 
@@ -264,7 +284,7 @@ All API errors return JSON:
 | 403 | `forbidden_product` | Token is valid but bound to a different product |
 | 404 | `not_found`, `version_not_found` | Unknown endpoint or rollback target missing |
 | 405 | `method_not_allowed` | Wrong HTTP method (see `Allow` header) |
-| 409 | `version_conflict`, `file_conflict` | Same version/file already exists with different content |
+| 409 | `version_conflict`, `file_conflict`, `latest_version_conflict` | Same version/file already exists with different content; or a historical/allowReplace publish would make `latest.json` inconsistent with the files |
 | 413 | `payload_too_large`, `file_too_large`, `manifest_too_large` | Size limit exceeded |
 | 415 | `unsupported_media_type` | Wrong `Content-Type` |
 | 500 | `internal_error`, `corrupt_manifest` | Server-side failure (details only in logs) |

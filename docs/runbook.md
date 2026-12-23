@@ -43,8 +43,13 @@ scripts/publish-dist.sh \
   `6` server error, `7` network.
 - Re-running identical content is idempotent (`HTTP 200`); different content
   for an existing version returns `409` — use `--allow-replace true` only when
-  intentionally replacing a version (and `--historical true` to avoid moving
-  `latest.json`).
+  intentionally replacing a version. Replacing the content of the version
+  currently referenced by `latest.json` requires a non-historical publish (so
+  `latest.json` is updated atomically with the files); `--historical true`
+  combined with `--allow-replace true` on a version referenced by any
+  `latest.json` returns `409 latest_version_conflict` and changes nothing.
+  `--historical true` + `--allow-replace true` is allowed for versions no
+  `latest.json` references (or when the content is identical).
 - The same script is wrapped by the composite action
   `actions/publish-dist/action.yml`.
 
