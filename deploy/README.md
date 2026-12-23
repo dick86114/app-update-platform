@@ -15,6 +15,17 @@ the order shown:
 4. Validation (`openresty -t`) and reload.
 5. Verification and rollback plan.
 
+Two deployment flavours are supported for the same Go service and the same
+`/srv/app-dist` data directory:
+
+- **systemd binary** (sections 3–4 + 5) — the original setup;
+- **Docker Compose** (section 4.1) — hardened container built from the
+  repository's root `Dockerfile`, with the same OpenResty template or a
+  single reverse-proxy mode (`DIST_SERVE_STATIC=true`).
+
+Pick one per host; do not run both against the same `/srv/app-dist` and port
+at the same time.
+
 ## 1. Architecture recap
 
 ```
@@ -30,6 +41,11 @@ Internet ──HTTPS──▶ OpenResty (443, server_name download.<main-domain>
 
 The Go service is only reachable on loopback. Only 80/443 are exposed in the
 security group; never open 8081.
+
+With Docker Compose (section 4.1) the same picture holds: the container runs
+as UID/GID `10001`, the host directory `/srv/app-dist` is bind-mounted as the
+data root, and the container port `8081` is published only on host loopback
+(`127.0.0.1:${DIST_HOST_PORT:-8081}`).
 
 ## 2. Read-only reconnaissance
 
@@ -140,6 +156,325 @@ curl -fsS http://127.0.0.1:8081/api/v1/health   # {"status":"ok"}
 
 If it fails to start, check: env file permissions/syntax, `/srv/app-dist`
 ownership (`appdist:appdist`), hash length (64 hex), and `journalctl`.
+
+## 4.1 Docker Compose deployment (alternative to sections 3–4)
+
+Instead of installing the binary and systemd unit (sections 3–4), run
+dist-publisher as a hardened container with Docker Compose. This requires
+Docker Engine with the Compose v2 plugin (`docker compose`) on the host; the
+image is built locally from this repository's root `Dockerfile`
+(multi-stage `golang:1.22-alpine` → `alpine:3.20`, static binary,
+`CGO_ENABLED=0`, non-root user `appdist` UID/GID `10001`). The systemd
+deployment remains supported; pick one or the other per host.
+
+### 4.1.1 Prepare directories and configuration
+
+The container runs as UID/GID `10001` and writes under `/srv/app-dist`
+(`files/`, `manifests/`, `public/`, `tmp/`). `deploy/docker-compose.yml`
+bind-mounts host `/srv/app-dist` there by default; override the host path with
+`DIST_HOST_DATA_DIR=/path` (shell environment or `deploy/.env`).
+
+```bash
+# Data root owned by the container user. dist-publisher creates and chmods
+# the subdirectories on startup (dirs 0755; tmp 0700; output files are written
+# with explicit 0644), so pre-creating them is optional but makes ownership
+# explicit and is required if you want OpenResty to read them right away.
+sudo install -d -m 755 -o 10001 -g 10001 \
+  /srv/app-dist /srv/app-dist/files /srv/app-dist/manifests \
+  /srv/app-dist/public /srv/app-dist/public/p
+sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp
+# Equivalent, if the directory already exists (e.g. migrating from systemd):
+#   sudo chown -R 10001:10001 /srv/app-dist
+
+# Env file loaded by compose (gitignored, mode 600). Hashes only.
+install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
+```
+
+Edit `deploy/dist-publisher.env`:
+
+- `DIST_BASE_URL=https://download.<main-domain>`
+- `DIST_TOKENS=mytoken=<sha256-of-token>` (one entry per product)
+- `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional display name)
+- Keep `DIST_LISTEN_ADDR=127.0.0.1:8081` and `DIST_DATA_DIR=/srv/app-dist`
+  unchanged. Compose's `environment:` overrides `DIST_LISTEN_ADDR` to
+  `0.0.0.0:8081` inside the container and pins `DIST_DATA_DIR=/srv/app-dist`
+  (the container-side mount point).
+- Keep `DIST_SERVE_STATIC` unset/false for OpenResty option ① below, or set
+  `DIST_SERVE_STATIC=true` for option ②.
+
+The file must live at `deploy/dist-publisher.env` because compose resolves
+`env_file: ./dist-publisher.env` relative to `deploy/docker-compose.yml`.
+Never commit it — `*.env` is gitignored (only `*.env.example` is tracked).
+
+### 4.1.2 Build and start
+
+From the repository root:
+
+```bash
+# Optional: stamp the binary, startup log and OCI label with a version
+DIST_IMAGE_VERSION="$(git describe --tags --always --dirty)" \
+  docker compose -f deploy/docker-compose.yml up -d --build
+# or simply:
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+The compose file provides:
+
+- build context: repository root (`..`) with `Dockerfile` at the root (the
+  root `.dockerignore` keeps only `server/` in the build context);
+- container listens on `0.0.0.0:8081`; host port is published only on
+  loopback: `127.0.0.1:${DIST_HOST_PORT:-8081}:8081` (override with
+  `DIST_HOST_PORT=...`);
+- data volume `${DIST_HOST_DATA_DIR:-/srv/app-dist}:/srv/app-dist`;
+- `restart: unless-stopped`, `stop_grace_period: 30s`;
+- `read_only: true` root filesystem + a 16 MiB `tmpfs` on `/tmp`
+  (uploads stream to `/srv/app-dist/tmp` and atomic writes land beside their
+  targets under `/srv/app-dist`, so the tmpfs is only a safety net);
+- `cap_drop: [ALL]` and `security_opt: [no-new-privileges:true]`;
+- healthcheck `wget -qO- http://127.0.0.1:8081/api/v1/health` every 15 s
+  (same as the image's `HEALTHCHECK` and the systemd setup's health probe);
+- `json-file` log rotation (10 MiB × 5 files).
+
+### 4.1.3 Verify
+
+```bash
+docker compose -f deploy/docker-compose.yml ps             # Up ... (healthy)
+docker inspect --format '{{.State.Health.Status}}' dist-publisher   # healthy
+curl -fsS http://127.0.0.1:8081/api/v1/health              # {"status":"ok"}
+ss -ltnp | grep 8081                                       # 127.0.0.1:8081 only
+docker compose -f deploy/docker-compose.yml logs --tail=50 dist-publisher
+```
+
+Startup logs show `addr`, `data_dir`, `products`, `serve_static` and
+`version`; request logs show method/path/status — never tokens or
+`Authorization` headers.
+
+Optional publish smoke against the loopback port (works in either OpenResty
+mode; it writes into `/srv/app-dist`):
+
+```bash
+export DIST_BASE_URL="http://127.0.0.1:8081"
+export DIST_TOKEN="<plaintext token>"
+printf 'test release notes\n' > /tmp/notes.md
+scripts/publish-dist.sh \
+  --product mytoken --platform mac --channel stable --version 0.0.1 \
+  --arch arm64 --file ./test.dmg --notes-file /tmp/notes.md
+
+# With DIST_SERVE_STATIC=false the read paths are served by OpenResty (not on
+# 8081); with DIST_SERVE_STATIC=true they answer on 8081 as well:
+curl -fsS http://127.0.0.1:8081/manifests/mytoken/mac/stable/latest.json
+curl -fsS http://127.0.0.1:8081/p/mytoken/
+# In both modes the files are in the host data directory:
+ls -la /srv/app-dist/manifests/mytoken/mac/stable/
+```
+
+### 4.1.4 OpenResty integration — two options
+
+The OpenResty template `deploy/openresty/app-dist.conf` is unchanged. Choose
+the option that matches where OpenResty runs.
+
+#### Option ① (recommended): static `alias` + `/api/` reverse proxy
+
+Keep `DIST_SERVE_STATIC=false` (default) and use `deploy/openresty/app-dist.conf`
+as described in section 5:
+
+- OpenResty serves `/manifests/`, `/files/` and `/p/` directly from
+  `/srv/app-dist/...` on the host — it must be able to read the directory
+  (directories 0755, files 0644; dist-publisher sets these modes itself);
+- OpenResty proxies `/api/` (and `/api/v1/health`) to `http://127.0.0.1:8081`,
+  where compose publishes the container port on host loopback;
+- if OpenResty itself runs in a container, mount the same host directory into
+  it read-only at the same path
+  (`-v /srv/app-dist:/srv/app-dist:ro`), and see the networking note below for
+  the `/api/` proxy target.
+
+#### Option ②: container serves the read paths (`DIST_SERVE_STATIC=true`)
+
+Use this when OpenResty runs in a container and/or you do not want to mount
+`/srv/app-dist` into OpenResty. Set in `deploy/dist-publisher.env`:
+
+```ini
+DIST_SERVE_STATIC=true
+```
+
+and recreate the container so the env change takes effect:
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d --force-recreate
+```
+
+dist-publisher now serves `GET`/`HEAD` for `/manifests/`, `/files/` and `/p/`
+itself:
+
+- `/files/` responses carry `Cache-Control: public, max-age=31536000,
+  immutable`; `/manifests/` and `/p/` carry `Cache-Control: no-cache`; all
+  include `X-Content-Type-Options: nosniff`;
+- `http.ServeContent` adds `Content-Length`, `Last-Modified`, conditional
+  requests (`If-Modified-Since`) and `Range` / `206 Partial Content`, so
+  large installer downloads and resume work;
+- read paths are strictly read-only: any method other than `GET`/`HEAD`
+  returns `405`, directory listings are never generated, unknown paths return
+  `404`, and path traversal is rejected;
+- `/api/v1/health` is unaffected.
+
+OpenResty then reverse-proxies the whole `download.<main-domain>` host to the
+container, keeping `/api/` POST-only and read paths GET/HEAD-only:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name download.example.com;                 # placeholder
+    ssl_certificate     /etc/openresty/ssl/download.example.com.fullchain.pem;
+    ssl_certificate_key /etc/openresty/ssl/download.example.com.key;
+    # ... remaining TLS settings as in deploy/openresty/app-dist.conf ...
+
+    client_max_body_size 1024m;        # matches the publish body limit
+    autoindex off;
+
+    location = /api/v1/health {
+        limit_except GET HEAD { deny all; }
+        proxy_pass http://127.0.0.1:8081;             # see networking note
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # Publish/rollback: POST only (defense in depth; the Go handler also
+    # rejects other methods), streamed uploads, aligned timeouts.
+    location /api/ {
+        limit_except POST { deny all; }
+        client_body_timeout 600s;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 600s;
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:8081;             # see networking note
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location = / { return 302 /p/mytoken/; }          # placeholder product
+
+    # Read paths served by dist-publisher (GET/HEAD only).
+    location / {
+        limit_except GET HEAD { deny all; }
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:8081;             # see networking note
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+Caching note for option ②: dist-publisher sets the same cache headers as the
+template, but has no gzip or `sendfile`/`aio` tuning; for very busy download
+hosts option ① remains the better choice. Both options keep the container
+port published only on `127.0.0.1`.
+
+**OpenResty/container networking note.** `127.0.0.1:8081` is the host loopback
+where compose publishes the port. That works directly when OpenResty runs on
+the host (or in a container with `network_mode: host` on Linux). If OpenResty
+runs in a bridge-networked container, `127.0.0.1` there is the OpenResty
+container itself — instead put both containers on a shared Docker network and
+proxy to the compose service name `http://dist-publisher:8081`:
+
+```yaml
+# deploy/docker-compose.yml (or a compose override)
+networks:
+  default:
+    name: app-dist
+```
+
+```bash
+docker network connect app-dist <openresty-container>
+# in the OpenResty container's own compose file:
+#   networks: { app-dist: { external: true } }
+```
+
+Inside that user-defined network dist-publisher listens on `0.0.0.0:8081` and
+is reachable as `dist-publisher:8081`; the host publish stays loopback-only,
+so the container port is not exposed publicly. (Using the Docker bridge
+gateway/host IP does not work for a port published on `127.0.0.1` only.)
+
+### 4.1.5 Updating the image
+
+```bash
+git pull --ff-only
+DIST_IMAGE_VERSION="$(git describe --tags --always --dirty)" \
+  docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml ps
+curl -fsS http://127.0.0.1:8081/api/v1/health
+```
+
+`up -d --build` rebuilds the image and recreates the changed container; the
+bind-mounted `/srv/app-dist` and `deploy/dist-publisher.env` are untouched, so
+manifests, installers, landing pages and token hashes are preserved. Downtime
+is a few seconds (the host port is loopback-only anyway).
+
+Tag images before updating so you can roll back:
+
+```bash
+docker tag app-update-platform/dist-publisher:latest \
+  app-update-platform/dist-publisher:v0.0.1
+```
+
+### 4.1.6 Backup and rollback (Docker Compose)
+
+Backups back up the same host paths as section 7:
+
+```bash
+STAMP="$(date +%Y%m%d-%H%M%S)"
+sudo install -d -m 700 /var/backups/app-dist
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests public
+sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C deploy dist-publisher.env
+# Optional off-box copy of the large artifacts:
+# rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/
+```
+
+Restore `manifests/`/`public/` from a backup:
+
+```bash
+docker compose -f deploy/docker-compose.yml stop
+sudo tar -xzf /var/backups/app-dist/manifests-<stamp>.tar.gz -C /srv/app-dist
+sudo chown -R 10001:10001 /srv/app-dist
+docker compose -f deploy/docker-compose.yml up -d --no-build
+```
+
+- **Stop without losing data**:
+  `docker compose -f deploy/docker-compose.yml down` removes the container
+  and compose network but keeps the host data directory `/srv/app-dist` (or
+  `DIST_HOST_DATA_DIR`) and `deploy/dist-publisher.env`. Never pass `-v`
+  (`down -v` is not needed; the data volume is a bind mount, and `-v` would
+  drop any named volumes you add later).
+- **Roll back the service image** to a previous revision or tag:
+
+  ```bash
+  git checkout <previous-tag-or-commit>
+  DIST_IMAGE_TAG="v0.0.1" DIST_IMAGE_VERSION="v0.0.1" \
+    docker compose -f deploy/docker-compose.yml up -d --build
+  # or, with an image you tagged earlier:
+  DIST_IMAGE_TAG="v0.0.1" docker compose -f deploy/docker-compose.yml up -d --no-build
+  ```
+
+  Then verify `curl -fsS http://127.0.0.1:8081/api/v1/health`. Manifests are
+  plain JSON, so a bad publish can also be reverted with
+  `POST /api/v1/rollback` (section 6) or by restoring `manifests/` from backup.
+- **Remove the Docker deployment entirely (keep data)**:
+
+  ```bash
+  docker compose -f deploy/docker-compose.yml down
+  docker image rm app-update-platform/dist-publisher:latest   # optional
+  ```
+
+  `/srv/app-dist` and `deploy/dist-publisher.env` remain for inspection or a
+  later re-enable; remove the OpenResty config per section 8 if it was added.
 
 ## 5. OpenResty (additive, with backup)
 
@@ -315,11 +650,18 @@ All changes are additive; nothing in existing sites is edited.
    possible; delete only if explicitly requested.
 4. Verify existing sites still respond and no listener remains on 8081.
 
+For a Docker Compose deployment the service step is
+`docker compose -f deploy/docker-compose.yml down` (section 4.1.6); keep
+`/srv/app-dist` and `deploy/dist-publisher.env`.
+
 ## 9. Token rotation
 
 1. Generate a new token and SHA-256 hash (section 4).
 2. Update `DIST_TOKENS` in `/etc/app-dist/dist-publisher.env` (root-only, 600).
 3. `sudo systemctl restart dist-publisher` (brief loopback-only interruption).
+   Docker Compose: update `DIST_TOKENS` in `deploy/dist-publisher.env`, then
+   `docker compose -f deploy/docker-compose.yml up -d --force-recreate`
+   (`restart` alone does not reload an edited env file).
 4. Update the GitHub secret (`DIST_PUBLISH_TOKEN`) to the new plaintext token.
 5. Verify a publish succeeds and the old token returns 401.
 
@@ -327,6 +669,13 @@ All changes are additive; nothing in existing sites is edited.
 
 - Security group: allow inbound 443 (and 80 only if needed for redirects);
   never expose 8081. `dist-publisher` binds `127.0.0.1:8081`.
+- Docker Compose: the host port is published only on `127.0.0.1`; the
+  container runs as UID/GID `10001` with a read-only root filesystem,
+  `cap_drop: [ALL]` and `no-new-privileges`. Keep `deploy/dist-publisher.env`
+  mode 600 (owner root or the deploy user) and `/srv/app-dist` owned by
+  `10001:10001`. If OpenResty runs in a bridge-networked container on a shared
+  Docker network, reach `dist-publisher:8081` via that network only — never
+  publish 8081 on `0.0.0.0`.
 - Keep `/etc/app-dist/dist-publisher.env` mode 600, owner root.
 - Keep `/srv/app-dist/tmp` mode 700 and owned by `appdist`.
 - `/srv/app-dist/{files,manifests,public}` must be readable by the OpenResty
@@ -346,5 +695,10 @@ All changes are additive; nothing in existing sites is edited.
 | `401` with correct token | Hash in env must be SHA-256 of the exact token (`printf '%s' "$TOKEN" \| sha256sum`); restart after editing env |
 | `403` on GET of `/files/` | OpenResty `limit_except GET HEAD`; or wrong file path/product |
 | Landing page 404 | No publish yet, or `public/p/<product>/index.html` missing; republish or rollback |
-| Permission denied writing `/srv/app-dist` | Ownership `appdist:appdist`; `ReadWritePaths=/srv/app-dist` in unit; `ProtectSystem=strict` |
+| Permission denied writing `/srv/app-dist` | Ownership `appdist:appdist`; `ReadWritePaths=/srv/app-dist` in unit; `ProtectSystem=strict`. Docker: `sudo chown -R 10001:10001 /srv/app-dist` |
 | Publish times out on large files | Align `DIST_UPLOAD_TIMEOUT` (server), `client_body_timeout` / `proxy_send_timeout` (OpenResty), and the action `timeout` input |
+| Docker: container restarting / unhealthy | `docker compose -f deploy/docker-compose.yml logs dist-publisher`; check `/srv/app-dist` is owned by `10001:10001` and `deploy/dist-publisher.env` exists with valid hashes |
+| Docker: `env file .../dist-publisher.env not found` | `install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env` and edit it (it lives next to `docker-compose.yml`) |
+| Docker: `/api/` 502 from OpenResty in a container | `127.0.0.1:8081` there is the OpenResty container; use a shared Docker network and proxy to `http://dist-publisher:8081` (section 4.1.4) or `network_mode: host` |
+| Docker option ②: `/manifests/` 404 on 8081 | Set `DIST_SERVE_STATIC=true` in `deploy/dist-publisher.env` and `docker compose -f deploy/docker-compose.yml up -d --force-recreate` |
+| Docker: token change has no effect | `up -d --force-recreate` (or `up -d`) after editing env; `restart` does not reload `env_file` |

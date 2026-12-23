@@ -2,7 +2,8 @@
 
 General-purpose app update distribution platform: a small Go publish service
 (static JSON pointers + installer files), OpenResty configuration templates,
-a systemd unit, a reusable composite GitHub Action and a publish script.
+a systemd unit, a Docker Compose deployment, a reusable composite GitHub
+Action and a publish script.
 
 The read path (update checks, downloads, landing pages) is served by OpenResty
 as static files; the Go service only handles authenticated writes and health
@@ -19,16 +20,19 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/atomicfile/      temp + fsync + rename atomic file writes
   internal/publish/         publish/rollback service, multipart streaming, HTTP API
   internal/landing/         static landing page renderer + embedded QR PNG
+Dockerfile                  multi-stage image (Go 1.22 static binary → Alpine, UID 10001)
+.dockerignore               build context whitelist (server/ only)
 deploy/
   dist-publisher.env.example   config template (hashes only, placeholders)
   dist-publisher.service       systemd unit (user appdist, sandboxed)
+  docker-compose.yml           hardened Docker Compose service (loopback port, /srv/app-dist)
   openresty/app-dist.conf      OpenResty server block template
-  README.md                    deployment / backup / rollback runbook
+  README.md                    deployment / backup / rollback runbook (systemd + Docker)
 actions/publish-dist/action.yml  composite GitHub Action
 scripts/publish-dist.sh          curl-based publish script (used by the action)
 docs/protocol.md             manifest schema, API, error codes, security model
 docs/runbook.md              quick operations reference
-.github/workflows/ci.yml     go vet + go test -race + script syntax check
+.github/workflows/ci.yml     go vet + go test -race + script syntax + Docker smoke
 ```
 
 ## Local quick start
@@ -66,6 +70,28 @@ curl -s http://127.0.0.1:8081/p/mytoken/
 
 On macOS use `shasum -a 256` instead of `sha256sum`.
 
+## Docker Compose (alternative deployment)
+
+A multi-stage root `Dockerfile` builds the static binary with
+`golang:1.22-alpine` and runs it on Alpine as non-root UID/GID `10001`
+(`appdist`). `deploy/docker-compose.yml` runs it with a read-only root
+filesystem, dropped capabilities, `no-new-privileges`, a loopback-only host
+port and the `/srv/app-dist` data volume:
+
+```bash
+sudo install -d -m 755 -o 10001 -g 10001 /srv/app-dist
+install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
+# edit deploy/dist-publisher.env: DIST_BASE_URL, DIST_TOKENS, DIST_PRODUCT_NAMES
+docker compose -f deploy/docker-compose.yml up -d --build
+curl -fsS http://127.0.0.1:8081/api/v1/health
+```
+
+See [`deploy/README.md`](deploy/README.md#41-docker-compose-deployment-alternative-to-sections-34)
+for the full Docker runbook, including the two OpenResty integration modes
+(static `alias` + `/api/` proxy, or `DIST_SERVE_STATIC=true` with one reverse
+proxy), updates, backup and rollback. The systemd binary deployment remains
+supported.
+
 ## Using the composite action (from a release workflow)
 
 ```yaml
@@ -95,7 +121,7 @@ environment/curl config only and is never logged.
   publish/rollback API, error codes, landing page rules, security model.
 - [`docs/runbook.md`](docs/runbook.md) — day-to-day operations quick reference.
 - [`deploy/README.md`](deploy/README.md) — ECS deployment, OpenResty/systemd
-  setup, backup and rollback runbook.
+  setup, Docker Compose deployment (section 4.1), backup and rollback runbook.
 
 ## Security notes
 

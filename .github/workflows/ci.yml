@@ -41,3 +41,92 @@ jobs:
 
       - name: Script help
         run: scripts/publish-dist.sh --help >/dev/null
+
+  docker:
+    name: Docker build & smoke
+    runs-on: ubuntu-latest
+    env:
+      DIST_IMAGE_TAG: ci
+      DIST_HOST_PORT: "18081"
+      DIST_BASE_URL: http://127.0.0.1:18081
+      DIST_TOKEN: ci-smoke-token
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          set -euo pipefail
+          VERSION="ci-${GITHUB_SHA::7}"
+          docker build --build-arg VERSION="$VERSION" -t "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}" .
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}")" = "$VERSION"
+
+      - name: Prepare temporary env file and data dir
+        run: |
+          set -euo pipefail
+          TOKEN_HASH="$(printf '%s' "$DIST_TOKEN" | sha256sum | awk '{print $1}')"
+          cp deploy/dist-publisher.env.example deploy/dist-publisher.env
+          sed -i \
+            -e "s|^DIST_BASE_URL=.*|DIST_BASE_URL=${DIST_BASE_URL}|" \
+            -e "s|^DIST_TOKENS=.*|DIST_TOKENS=mytoken=${TOKEN_HASH}|" \
+            deploy/dist-publisher.env
+          # Option 2 mode so the smoke test can read manifests/files/landing page on 8081.
+          printf '\nDIST_SERVE_STATIC=true\n' >> deploy/dist-publisher.env
+          DATA_DIR="$(mktemp -d)"
+          echo "DATA_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+          sudo chown -R 10001:10001 "$DATA_DIR"
+
+      - name: Validate compose config
+        run: |
+          set -euo pipefail
+          COMPOSE="docker compose -f deploy/docker-compose.yml"
+          export DIST_HOST_DATA_DIR="$DATA_DIR"
+          $COMPOSE config --quiet
+          CONFIG="$($COMPOSE config)"
+          echo "$CONFIG" | grep -Eq 'DIST_LISTEN_ADDR:.*0\.0\.0\.0:8081'
+          if echo "$CONFIG" | grep -Eq 'DIST_LISTEN_ADDR:.*127\.0\.0\.1'; then
+            echo "compose environment must override DIST_LISTEN_ADDR" >&2
+            exit 1
+          fi
+
+      - name: Start container via compose
+        run: |
+          set -euo pipefail
+          export DIST_HOST_DATA_DIR="$DATA_DIR"
+          docker compose -f deploy/docker-compose.yml up -d --no-build --wait --wait-timeout 90
+
+      - name: Health, hardening and publish smoke
+        run: |
+          set -euo pipefail
+          COMPOSE="docker compose -f deploy/docker-compose.yml"
+
+          curl -fsS "$DIST_BASE_URL/api/v1/health" | grep -q '"status":"ok"'
+          test "$(docker inspect --format '{{.State.Health.Status}}' dist-publisher)" = healthy
+          test "$($COMPOSE exec -T dist-publisher id -u)" = 10001
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' dist-publisher)" = true
+          docker logs dist-publisher 2>&1 | grep -q 'version=ci-'
+          docker port dist-publisher 8081 | grep -qx '127.0.0.1:18081'
+
+          # Publish smoke via the loopback port (test token only).
+          SMOKE_DIR="$(mktemp -d)"
+          printf 'ci smoke installer payload\n' > "$SMOKE_DIR/MyToken-0.0.1.dmg"
+          scripts/publish-dist.sh \
+            --base-url "$DIST_BASE_URL" \
+            --product mytoken --platform mac --channel stable --version 0.0.1 \
+            --arch arm64 --file "$SMOKE_DIR/MyToken-0.0.1.dmg" \
+            --notes 'CI smoke test'
+          curl -fsS "$DIST_BASE_URL/manifests/mytoken/mac/stable/latest.json" \
+            | grep -Eq '"version"[[:space:]]*:[[:space:]]*"0\.0\.1"'
+          curl -fsS "$DIST_BASE_URL/files/mytoken/mac/0.0.1/MyToken-0.0.1.dmg" -o "$SMOKE_DIR/downloaded.dmg"
+          cmp "$SMOKE_DIR/MyToken-0.0.1.dmg" "$SMOKE_DIR/downloaded.dmg"
+          curl -fsS "$DIST_BASE_URL/p/mytoken/" | grep -qi 'MyToken'
+          # Static read path is GET/HEAD only.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            "$DIST_BASE_URL/files/mytoken/mac/0.0.1/MyToken-0.0.1.dmg")" = 405
+
+      - name: Clean up
+        if: always()
+        run: |
+          export DIST_HOST_DATA_DIR="${DATA_DIR:-/srv/app-dist}"
+          docker compose -f deploy/docker-compose.yml down --remove-orphans || true
+          rm -f deploy/dist-publisher.env
+          if [ -n "${DATA_DIR:-}" ]; then sudo rm -rf "$DATA_DIR"; fi
