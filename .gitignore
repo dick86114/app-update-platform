@@ -1,0 +1,16 @@
+# Build outputs
+/server/dist-publisher
+/dist-publisher
+*.test
+*.out
+
+# Local data / secrets (never commit real configuration)
+.env
+*.env
+!*.env.example
+/data/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/

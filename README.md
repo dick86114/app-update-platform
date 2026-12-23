@@ -1,2 +1,111 @@
 # app-update-platform
-General app update distribution platform (Go publisher + OpenResty config + composite action)
+
+General-purpose app update distribution platform: a small Go publish service
+(static JSON pointers + installer files), OpenResty configuration templates,
+a systemd unit, a reusable composite GitHub Action and a publish script.
+
+The read path (update checks, downloads, landing pages) is served by OpenResty
+as static files; the Go service only handles authenticated writes and health
+checks on `127.0.0.1:8081`.
+
+## Repository layout
+
+```
+server/                     Go publish service (standard library + skip2/go-qrcode)
+  cmd/dist-publisher/       main binary
+  internal/config/          env configuration, token SHA-256 map, limits
+  internal/manifest/        schemaVersion 1 schema, validation, URL paths, semver
+  internal/auth/            constant-time bearer token auth, product binding
+  internal/atomicfile/      temp + fsync + rename atomic file writes
+  internal/publish/         publish/rollback service, multipart streaming, HTTP API
+  internal/landing/         static landing page renderer + embedded QR PNG
+deploy/
+  dist-publisher.env.example   config template (hashes only, placeholders)
+  dist-publisher.service       systemd unit (user appdist, sandboxed)
+  openresty/app-dist.conf      OpenResty server block template
+  README.md                    deployment / backup / rollback runbook
+actions/publish-dist/action.yml  composite GitHub Action
+scripts/publish-dist.sh          curl-based publish script (used by the action)
+docs/protocol.md             manifest schema, API, error codes, security model
+docs/runbook.md              quick operations reference
+.github/workflows/ci.yml     go vet + go test -race + script syntax check
+```
+
+## Local quick start
+
+```bash
+cd server
+go test ./...
+go vet ./...
+```
+
+Run the service locally with a temporary data directory and a test token
+(`DIST_SERVE_STATIC=true` also serves `/manifests/`, `/files/` and `/p/` so
+the whole flow can be exercised with curl; keep it false in production):
+
+```bash
+cd server
+export DIST_DATA_DIR="$(mktemp -d)"
+export DIST_BASE_URL="http://127.0.0.1:8081"
+export DIST_TOKENS="mytoken=$(printf '%s' 'dev-token-mytoken' | sha256sum | awk '{print $1}')"
+export DIST_PRODUCT_NAMES="mytoken=MyToken"
+export DIST_SERVE_STATIC=true
+go run ./cmd/dist-publisher
+```
+
+Then publish with the script (in another terminal):
+
+```bash
+export DIST_BASE_URL="http://127.0.0.1:8081"
+export DIST_TOKEN="dev-token-mytoken"
+scripts/publish-dist.sh --product mytoken --platform mac --version 6.5.8 \
+  --arch arm64 --file ./MyToken-6.5.8-arm64.dmg --notes "First test release"
+curl -s http://127.0.0.1:8081/manifests/mytoken/mac/stable/latest.json
+curl -s http://127.0.0.1:8081/p/mytoken/
+```
+
+On macOS use `shasum -a 256` instead of `sha256sum`.
+
+## Using the composite action (from a release workflow)
+
+```yaml
+- uses: dick86114/app-update-platform/actions/publish-dist@<ref>
+  with:
+    base-url: https://download.example.com
+    token: ${{ secrets.DIST_PUBLISH_TOKEN }}
+    product: mytoken
+    platform: mac
+    channel: stable
+    version: 6.5.8
+    arch: arm64
+    file: build/dist/MyToken-6.5.8-arm64.dmg
+    notes-file: release-notes.md
+    release-page-url: https://github.com/dick86114/MyToken/releases/tag/v6.5.8
+```
+
+Inputs: `base-url`, `token`, `product`, `platform`, `channel`, `version`,
+`version-code`, `arch`, `file`, `notes-file`, `mandatory`, `release-page-url`,
+`timeout`, plus optional `historical` and `allow-replace`. Outputs:
+`manifest-url`, `landing-url`, `http-status`. The token is passed via
+environment/curl config only and is never logged.
+
+## Documentation
+
+- [`docs/protocol.md`](docs/protocol.md) — URL contract, manifest schema,
+  publish/rollback API, error codes, landing page rules, security model.
+- [`docs/runbook.md`](docs/runbook.md) — day-to-day operations quick reference.
+- [`deploy/README.md`](deploy/README.md) — ECS deployment, OpenResty/systemd
+  setup, backup and rollback runbook.
+
+## Security notes
+
+- This repository contains **no real tokens, keys, passwords, domains or
+  certificates** — only placeholders such as `download.example.com` and
+  `0000…0000` hashes.
+- The server stores only SHA-256 hashes of per-product publish tokens and
+  compares them in constant time; cross-product use is rejected with `403`.
+- All path segments are strictly validated (`^[a-z0-9][a-z0-9_-]{0,31}$`,
+  semver, filename regex) and joined under the data root with traversal checks.
+- Uploads are streamed to temp files with size limits; failures clean up;
+  manifests, pointers and landing pages are written atomically.
+- Only `127.0.0.1:8081` is bound; expose only 443 through OpenResty.

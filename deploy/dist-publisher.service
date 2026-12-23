@@ -1,0 +1,58 @@
+# /etc/systemd/system/dist-publisher.service
+#
+# Install:
+#   install -m 644 deploy/dist-publisher.service /etc/systemd/system/dist-publisher.service
+#   systemctl daemon-reload
+#   systemctl enable --now dist-publisher
+#
+# The service runs as the unprivileged system user "appdist", listens only on
+# 127.0.0.1:8081, and can write only to /srv/app-dist. Secrets live in
+# /etc/app-dist/dist-publisher.env (mode 600, read by systemd as root before
+# privileges are dropped).
+
+[Unit]
+Description=App Update Distribution Publisher (dist-publisher)
+Documentation=file:///usr/local/share/doc/app-update-platform/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=appdist
+Group=appdist
+EnvironmentFile=/etc/app-dist/dist-publisher.env
+ExecStart=/usr/local/bin/dist-publisher
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+# --- Sandboxing / least privilege ---
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# World-readable static output (files 0644, dirs 0755) for OpenResty.
+UMask=0022
+ReadWritePaths=/srv/app-dist
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dist-publisher
+
+[Install]
+WantedBy=multi-user.target
