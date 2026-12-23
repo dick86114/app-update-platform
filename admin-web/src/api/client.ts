@@ -1,0 +1,310 @@
+import { ApiError } from './errors';
+import type {
+  ProductProfile,
+  ProductsResponse,
+  ProfileInput,
+  ProfileResponse,
+  PublishInput,
+  PublishResponse,
+  Release,
+  ReleaseMutationResponse,
+  ReleasePatch,
+  ReleasesResponse,
+  RollbackInput,
+  SessionInfo,
+} from './types';
+
+export const API_BASE = '/api/v1/admin';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Register a global callback fired when an authenticated request returns 401. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorized(): void {
+  try {
+    unauthorizedHandler?.();
+  } catch {
+    /* listener errors must never mask the API error */
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+interface RequestOptions {
+  method?: string;
+  json?: unknown;
+  body?: BodyInit;
+  skipUnauthorizedRedirect?: boolean;
+}
+
+async function errorFromResponse(res: Response): Promise<ApiError> {
+  let code = 'http_error';
+  let message = '';
+  try {
+    const data = await res.json();
+    const rec = asRecord(data);
+    if (rec) {
+      if (typeof rec.error === 'string') code = rec.error;
+      if (typeof rec.message === 'string') message = rec.message;
+    }
+  } catch {
+    /* response body was not JSON */
+  }
+  return new ApiError(res.status, code, message);
+}
+
+function errorFromText(status: number, text: string): ApiError {
+  let code = 'http_error';
+  let message = '';
+  try {
+    const rec = asRecord(JSON.parse(text));
+    if (rec) {
+      if (typeof rec.error === 'string') code = rec.error;
+      if (typeof rec.message === 'string') message = rec.message;
+    }
+  } catch {
+    /* response body was not JSON */
+  }
+  return new ApiError(status, code, message);
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  let body: BodyInit | undefined;
+  if (options.json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.json);
+  } else {
+    body = options.body;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiError(0, 'network_error', '网络连接失败');
+  }
+
+  if (res.status === 401 && !options.skipUnauthorizedRedirect) notifyUnauthorized();
+  if (!res.ok) throw await errorFromResponse(res);
+  if (res.status === 204) return undefined as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError(res.status, 'invalid_response', '服务端响应无法解析');
+  }
+}
+
+function resolveProfileResponse(data: unknown): ProfileResponse | null {
+  const rec = asRecord(data);
+  if (!rec) return null;
+  const landingURL = typeof rec.landingURL === 'string' ? rec.landingURL : undefined;
+  const nested = asRecord(rec.profile);
+  if (nested && typeof nested.name === 'string') {
+    return { profile: nested as unknown as ProductProfile, landingURL };
+  }
+  if (typeof rec.name === 'string' && typeof rec.product === 'string') {
+    return { profile: rec as unknown as ProductProfile, landingURL };
+  }
+  return null;
+}
+
+function resolveReleaseMutation(data: unknown): ReleaseMutationResponse {
+  const rec = asRecord(data);
+  if (!rec) return { release: null };
+  const landingURL = typeof rec.landingURL === 'string' ? rec.landingURL : undefined;
+  const nested = asRecord(rec.release);
+  if (nested && typeof nested.version === 'string') {
+    return { release: nested as unknown as Release, landingURL };
+  }
+  // Existing rollback response is the manifest JSON itself (plus landingURL),
+  // so accept a top-level release shape as well.
+  if (typeof rec.version === 'string' && Array.isArray(rec.assets)) {
+    return { release: rec as unknown as Release, landingURL };
+  }
+  return { release: null, landingURL };
+}
+
+export async function login(token: string): Promise<void> {
+  await request<{ ok?: boolean }>('/login', {
+    method: 'POST',
+    json: { token },
+    skipUnauthorizedRedirect: true,
+  });
+}
+
+export async function logout(): Promise<void> {
+  await request<void>('/logout', { method: 'POST', skipUnauthorizedRedirect: true });
+}
+
+export async function getSession(): Promise<SessionInfo> {
+  return request<SessionInfo>('/session', { skipUnauthorizedRedirect: true });
+}
+
+export async function listProducts(): Promise<ProductsResponse> {
+  return request<ProductsResponse>('/products');
+}
+
+export async function getReleases(product: string): Promise<ReleasesResponse> {
+  return request<ReleasesResponse>(`/products/${encodeURIComponent(product)}/releases`);
+}
+
+export async function updateProfile(product: string, input: ProfileInput): Promise<ProfileResponse> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/profile`, {
+    method: 'PUT',
+    json: input,
+  });
+  const resolved = resolveProfileResponse(data);
+  if (!resolved) throw new ApiError(200, 'invalid_response', '服务端未返回产品信息');
+  return resolved;
+}
+
+export async function uploadIcon(product: string, file: File): Promise<ProfileResponse> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/icon`, {
+    method: 'POST',
+    body: form,
+  });
+  const resolved = resolveProfileResponse(data);
+  if (!resolved) throw new ApiError(200, 'invalid_response', '服务端未返回产品信息');
+  return resolved;
+}
+
+export async function deleteIcon(product: string): Promise<ProfileResponse | null> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/icon`, {
+    method: 'DELETE',
+  });
+  if (data === undefined) return null;
+  return resolveProfileResponse(data);
+}
+
+export async function patchRelease(
+  product: string,
+  platform: string,
+  channel: string,
+  version: string,
+  patch: ReleasePatch,
+): Promise<ReleaseMutationResponse> {
+  const path =
+    `/products/${encodeURIComponent(product)}/releases/` +
+    `${encodeURIComponent(platform)}/${encodeURIComponent(channel)}/${encodeURIComponent(version)}`;
+  const data = await request<unknown>(path, { method: 'PATCH', json: patch });
+  return resolveReleaseMutation(data);
+}
+
+export async function rollbackRelease(
+  product: string,
+  input: RollbackInput,
+): Promise<ReleaseMutationResponse> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/rollback`, {
+    method: 'POST',
+    json: input,
+  });
+  return resolveReleaseMutation(data);
+}
+
+/**
+ * Upload an installer package and publish it. Uses XMLHttpRequest so upload
+ * progress can be reported (fetch upload progress is not broadly available).
+ */
+export function publishRelease(
+  product: string,
+  input: PublishInput,
+  onProgress?: (percent: number | null) => void,
+): Promise<PublishResponse> {
+  return new Promise<PublishResponse>((resolve, reject) => {
+    const form = new FormData();
+    const add = (key: string, value: string | undefined) => {
+      if (value !== undefined) form.append(key, value);
+    };
+
+    add('platform', input.platform);
+    add('channel', input.channel);
+    add('version', input.version.trim());
+    if (input.versionCode !== undefined && input.versionCode.trim() !== '') {
+      add('versionCode', input.versionCode.trim());
+    }
+    add('arch', input.arch);
+    form.append('file', input.file, input.file.name);
+    form.append('notes', input.notes);
+    form.append('mandatory', input.mandatory ? 'true' : 'false');
+    if (input.minSupportedVersion && input.minSupportedVersion.trim() !== '') {
+      add('minSupportedVersion', input.minSupportedVersion.trim());
+    }
+    if (input.releasePageURL && input.releasePageURL.trim() !== '') {
+      add('releasePageURL', input.releasePageURL.trim());
+    }
+    if (input.displayName && input.displayName.trim() !== '') {
+      add('displayName', input.displayName.trim());
+    }
+    form.append('allowReplace', input.allowReplace ? 'true' : 'false');
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const fail = (err: ApiError) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const succeed = (value: PublishResponse) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    xhr.open('POST', `${API_BASE}/products/${encodeURIComponent(product)}/publish`);
+    xhr.upload.addEventListener('progress', (event) => {
+      if (!onProgress) return;
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100))));
+      } else {
+        onProgress(null);
+      }
+    });
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        let parsed: PublishResponse = {};
+        if (xhr.responseText) {
+          try {
+            parsed = JSON.parse(xhr.responseText) as PublishResponse;
+          } catch {
+            /* an empty/odd body is fine; the caller refreshes the list */
+          }
+        }
+        succeed(parsed);
+        return;
+      }
+      if (xhr.status === 401) notifyUnauthorized();
+      if (xhr.status === 0) {
+        fail(new ApiError(0, 'network_error', '网络连接失败'));
+        return;
+      }
+      fail(errorFromText(xhr.status, xhr.responseText || ''));
+    };
+    xhr.onerror = () => fail(new ApiError(0, 'network_error', '网络连接失败'));
+    xhr.onabort = () => fail(new ApiError(0, 'aborted', '上传已取消'));
+    xhr.ontimeout = () => fail(new ApiError(0, 'timeout', '上传超时'));
+
+    try {
+      onProgress?.(0);
+      xhr.send(form);
+    } catch {
+      fail(new ApiError(0, 'network_error', '无法发起上传请求'));
+    }
+  });
+}

@@ -1,0 +1,467 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  deleteIcon,
+  getReleases,
+  getSession,
+  listProducts,
+  login,
+  logout,
+  patchRelease,
+  publishRelease,
+  rollbackRelease,
+  setUnauthorizedHandler,
+  updateProfile,
+  uploadIcon,
+} from './client';
+import { ApiError, describeError } from './errors';
+import {
+  createSampleAdmin,
+  FakeXMLHttpRequest,
+  makeRelease,
+  sampleProfile,
+  type FakeAdminServer,
+} from '../test/fakeAdmin';
+
+function jsonResponse(status: number, body: unknown): Response {
+  const text = body === undefined ? '' : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => (text ? JSON.parse(text) : undefined),
+    text: async () => text,
+  } as unknown as Response;
+}
+
+function lastCall(fetchMock: ReturnType<typeof vi.fn>): [string, RequestInit] {
+  const calls = fetchMock.mock.calls;
+  const call = calls[calls.length - 1];
+  return [call[0] as string, (call[1] ?? {}) as RequestInit];
+}
+
+function setupPublishXhr(fake: FakeAdminServer): void {
+  FakeXMLHttpRequest.server = fake;
+  FakeXMLHttpRequest.instances = [];
+  FakeXMLHttpRequest.gate = null;
+  vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
+}
+
+afterEach(() => {
+  setUnauthorizedHandler(null);
+  FakeXMLHttpRequest.server = null;
+  FakeXMLHttpRequest.gate = null;
+});
+
+describe('auth API', () => {
+  it('logs in with a JSON token and same-origin credentials', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, { ok: true }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await login('secret-token');
+
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/login');
+    expect(init.method).toBe('POST');
+    expect(init.credentials).toBe('same-origin');
+    expect(init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
+    expect(JSON.parse(String(init.body))).toEqual({ token: 'secret-token' });
+  });
+
+  it('maps login 401 without triggering the global unauthorized handler', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(401, { error: 'invalid_token', message: 'bad token' })),
+    );
+
+    await expect(login('wrong')).rejects.toMatchObject({
+      status: 401,
+      code: 'invalid_token',
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('posts logout and tolerates empty 204 responses', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(204, null));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(logout()).resolves.toBeUndefined();
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/logout');
+    expect(init.method).toBe('POST');
+  });
+
+  it('reads the session and skips global redirect on 401', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, { authenticated: true, expiresAt: '2026-12-25T08:00:00Z' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const session = await getSession();
+    expect(session.authenticated).toBe(true);
+    expect(session.expiresAt).toBe('2026-12-25T08:00:00Z');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/session');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(401, { error: 'unauthorized', message: 'login required' })),
+    );
+    await expect(getSession()).rejects.toMatchObject({ status: 401 });
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('products and releases API', () => {
+  it('lists products and encodes product IDs in release URLs', async () => {
+    const profile = sampleProfile();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, { products: [{ product: 'mytoken', profile, releaseCount: 2 }] }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          product: 'mytoken',
+          profile,
+          releases: [makeRelease({ platform: 'mac', channel: 'stable', version: '6.5.8' })],
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const products = await listProducts();
+    expect(products.products).toHaveLength(1);
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products');
+    expect(lastCall(fetchMock)[1].credentials).toBe('same-origin');
+
+    const detail = await getReleases('mytoken');
+    expect(detail.releases[0].version).toBe('6.5.8');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/releases');
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { product: 'x', profile, releases: [] }));
+    await getReleases('my token');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/my%20token/releases');
+  });
+
+  it('fires the global unauthorized handler on 401 from an authenticated endpoint', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(401, { error: 'unauthorized', message: 'login required' })),
+    );
+
+    await expect(listProducts()).rejects.toBeInstanceOf(ApiError);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates the profile with a JSON PUT and resolves profile/landingURL', async () => {
+    const profile = { ...sampleProfile(), name: 'MyToken Pro' };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, { profile, landingURL: '/p/mytoken/' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await updateProfile('mytoken', {
+      name: 'MyToken Pro',
+      tagline: '新的副标题',
+      websiteURL: 'https://example.com',
+      releasesURL: '',
+    });
+
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/mytoken/profile');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: 'MyToken Pro',
+      tagline: '新的副标题',
+      websiteURL: 'https://example.com',
+      releasesURL: '',
+    });
+    expect(result.profile.name).toBe('MyToken Pro');
+    expect(result.landingURL).toBe('/p/mytoken/');
+  });
+
+  it('uploads an icon as multipart field file and accepts a bare profile response', async () => {
+    const profile = { ...sampleProfile(), iconURL: '/p/mytoken/assets/icon-1234567890ab.png' };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, profile),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new File(['png-bytes'], 'icon.png', { type: 'image/png' });
+
+    const result = await uploadIcon('mytoken', file);
+
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/mytoken/icon');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeInstanceOf(FormData);
+    const form = init.body as FormData;
+    expect((form.get('file') as File).name).toBe('icon.png');
+    expect((form.get('file') as File).size).toBe(file.size);
+    expect(init.headers).toEqual({ Accept: 'application/json' });
+    expect(result.profile.iconURL).toBe(profile.iconURL);
+  });
+
+  it('deletes an icon and returns null for 204 responses', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(204, null));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(deleteIcon('mytoken')).resolves.toBeNull();
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/mytoken/icon');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('patches a release with encoded path segments', async () => {
+    const release = makeRelease({
+      platform: 'mac',
+      channel: 'beta',
+      version: '6.5.9-beta.1',
+      notes: 'new notes',
+    });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, { release, landingURL: '/p/mytoken/' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await patchRelease('mytoken', 'mac', 'beta', '6.5.9-beta.1', {
+      notes: 'new notes',
+      assets: [{ arch: 'arm64', filename: 'MyToken-6.5.9-beta.1-arm64.dmg', displayName: '' }],
+    });
+
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/mytoken/releases/mac/beta/6.5.9-beta.1');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(String(init.body))).toEqual({
+      notes: 'new notes',
+      assets: [{ arch: 'arm64', filename: 'MyToken-6.5.9-beta.1-arm64.dmg', displayName: '' }],
+    });
+    expect(result.release?.notes).toBe('new notes');
+    expect(result.landingURL).toBe('/p/mytoken/');
+  });
+
+  it('rolls back a release and accepts either {release} or a bare manifest response', async () => {
+    const release = makeRelease({ platform: 'mac', channel: 'stable', version: '6.5.6' });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, { release, landingURL: '/p/mytoken/' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { ...release, publishedAt: '2026-12-23T10:15:00Z', landingURL: '/p/mytoken/' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await rollbackRelease('mytoken', {
+      platform: 'mac',
+      channel: 'stable',
+      version: '6.5.6',
+    });
+    expect(first.release?.version).toBe('6.5.6');
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/mytoken/rollback');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      platform: 'mac',
+      channel: 'stable',
+      version: '6.5.6',
+    });
+
+    const second = await rollbackRelease('mytoken', {
+      platform: 'mac',
+      channel: 'stable',
+      version: '6.5.6',
+    });
+    expect(second.release?.version).toBe('6.5.6');
+    expect(second.landingURL).toBe('/p/mytoken/');
+  });
+});
+
+describe('publishRelease XMLHttpRequest', () => {
+  it('sends multipart fields, reports progress and resolves the response', async () => {
+    const fake = createSampleAdmin();
+    fake.authenticated = true;
+    setupPublishXhr(fake);
+    const progress: Array<number | null> = [];
+    const file = new File(['apk-bytes'], 'MyToken-6.5.9-android.apk', {
+      type: 'application/vnd.android.package-archive',
+    });
+
+    const response = await publishRelease(
+      'mytoken',
+      {
+        platform: 'android',
+        channel: 'stable',
+        version: '6.5.9',
+        versionCode: '6509',
+        arch: 'universal',
+        file,
+        notes: '首次发布',
+        mandatory: true,
+        releasePageURL: 'https://example.com/releases/v6.5.9',
+        displayName: 'Android · 通用 APK',
+        allowReplace: true,
+      },
+      (percent) => progress.push(percent),
+    );
+
+    expect(response.landingURL).toBe('/p/mytoken/');
+    const form = fake.lastPublishForm;
+    expect(form).not.toBeNull();
+    expect(form?.get('platform')).toBe('android');
+    expect(form?.get('channel')).toBe('stable');
+    expect(form?.get('version')).toBe('6.5.9');
+    expect(form?.get('versionCode')).toBe('6509');
+    expect(form?.get('arch')).toBe('universal');
+    expect(form?.get('notes')).toBe('首次发布');
+    expect(form?.get('mandatory')).toBe('true');
+    expect(form?.get('releasePageURL')).toBe('https://example.com/releases/v6.5.9');
+    expect(form?.get('displayName')).toBe('Android · 通用 APK');
+    expect(form?.get('allowReplace')).toBe('true');
+    const uploaded = form?.get('file') as File;
+    expect(uploaded.name).toBe('MyToken-6.5.9-android.apk');
+    expect(uploaded.size).toBe(file.size);
+    expect(progress[0]).toBe(0);
+    expect(progress).toContain(50);
+    expect(progress[progress.length - 1]).toBe(100);
+  });
+
+  it('omits versionCode for macOS and defaults optional booleans to false', async () => {
+    const fake = createSampleAdmin();
+    fake.authenticated = true;
+    setupPublishXhr(fake);
+    const file = new File(['dmg-bytes'], 'MyToken-6.5.10-arm64.dmg');
+    await publishRelease('mytoken', {
+      platform: 'mac',
+      channel: 'beta',
+      version: ' 6.5.10 ',
+      arch: 'arm64',
+      file,
+      notes: '',
+    });
+
+    const form = fake.lastPublishForm;
+    expect(form?.get('version')).toBe('6.5.10');
+    expect(form?.has('versionCode')).toBe(false);
+    expect(form?.get('mandatory')).toBe('false');
+    expect(form?.get('allowReplace')).toBe('false');
+    expect(form?.has('releasePageURL')).toBe(false);
+    expect(form?.has('displayName')).toBe(false);
+  });
+
+  it('maps a 409 version_conflict error and keeps the upload form intact', async () => {
+    const fake = createSampleAdmin();
+    fake.authenticated = true;
+    setupPublishXhr(fake);
+    const file = new File(['dmg'], 'MyToken-6.5.8-arm64.dmg');
+    let caught: unknown = null;
+    try {
+      await publishRelease('mytoken', {
+        platform: 'mac',
+        channel: 'stable',
+        version: '6.5.8',
+        arch: 'arm64',
+        file,
+        notes: 'conflict',
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ApiError);
+    const apiError = caught as ApiError;
+    expect(apiError.status).toBe(409);
+    expect(apiError.code).toBe('version_conflict');
+    expect(describeError(apiError)).toContain('已存在且内容不同');
+  });
+
+  it('triggers the unauthorized handler on publish 401', async () => {
+    const fake = createSampleAdmin({ authenticated: false });
+    setupPublishXhr(fake);
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const file = new File(['dmg'], 'MyToken-6.5.10-arm64.dmg');
+
+    await expect(
+      publishRelease('mytoken', {
+        platform: 'mac',
+        channel: 'stable',
+        version: '6.5.10',
+        arch: 'arm64',
+        file,
+        notes: '',
+      }),
+    ).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps network failures to a retryable ApiError', async () => {
+    class FailingXHR {
+      upload = { addEventListener: () => undefined };
+      onerror: ((event: Event) => void) | null = null;
+      onload: ((event: Event) => void) | null = null;
+      onabort: ((event: Event) => void) | null = null;
+      ontimeout: ((event: Event) => void) | null = null;
+      open(): void {}
+      send(): void {
+        window.setTimeout(() => this.onerror?.(new Event('error')), 0);
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FailingXHR);
+    const file = new File(['dmg'], 'MyToken-6.5.10-arm64.dmg');
+
+    await expect(
+      publishRelease('mytoken', {
+        platform: 'mac',
+        channel: 'stable',
+        version: '6.5.10',
+        arch: 'arm64',
+        file,
+        notes: '',
+      }),
+    ).rejects.toMatchObject({ status: 0, code: 'network_error' });
+  });
+});
+
+describe('error mapping', () => {
+  it('maps network errors and typed server errors to Chinese messages', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    let networkError: unknown;
+    try {
+      await listProducts();
+    } catch (err) {
+      networkError = err;
+    }
+    expect(networkError).toMatchObject({ status: 0, code: 'network_error' });
+    expect(describeError(networkError)).toContain('无法连接服务器');
+
+    expect(
+      describeError(new ApiError(429, 'rate_limited', 'too many attempts')),
+    ).toContain('尝试次数过多');
+    expect(
+      describeError(new ApiError(503, 'admin_not_configured', 'not configured')),
+    ).toContain('尚未配置管理口令');
+    expect(describeError(new ApiError(400, 'invalid_version', 'bad version'))).toContain(
+      '版本号格式',
+    );
+    expect(describeError(new ApiError(400, 'invalid_filename', 'bad filename'))).toContain(
+      '文件名不合法',
+    );
+    expect(describeError(new ApiError(400, 'invalid_icon', 'bad icon'))).toContain('图标不合法');
+    expect(describeError(new ApiError(500, 'internal_error', 'boom'))).toContain('服务端');
+    expect(describeError(new ApiError(422, 'weird_error', 'something English'))).toBe(
+      '请求失败（HTTP 422 · weird_error）。',
+    );
+  });
+});
