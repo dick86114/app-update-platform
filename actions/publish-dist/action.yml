@@ -1,0 +1,109 @@
+name: 'Publish app distribution artifact'
+description: 'Upload an installer artifact and update manifest to the app-update-platform distribution server.'
+author: 'dick86114'
+
+inputs:
+  base-url:
+    description: 'Public base URL of the distribution server (e.g. https://download.example.com)'
+    required: true
+  token:
+    description: 'Product publish token. Pass from repository secrets (e.g. DIST_PUBLISH_TOKEN); never echoed or logged.'
+    required: true
+  product:
+    description: 'Product ID (e.g. mytoken)'
+    required: true
+  platform:
+    description: 'Target platform: mac or android'
+    required: true
+  channel:
+    description: 'Release channel (stable, beta, preview)'
+    required: false
+    default: 'stable'
+  version:
+    description: 'Semantic version, e.g. 6.5.8'
+    required: true
+  version-code:
+    description: 'Android versionCode (required for platform android)'
+    required: false
+    default: ''
+  arch:
+    description: 'Asset architecture: mac requires arm64 or x86_64; android defaults to universal'
+    required: false
+    default: ''
+  file:
+    description: 'Path to the installer file to upload'
+    required: true
+  notes-file:
+    description: 'Path to a file containing release notes (plain text or Markdown)'
+    required: false
+    default: ''
+  mandatory:
+    description: 'Whether the update is mandatory (true|false)'
+    required: false
+    default: 'false'
+  release-page-url:
+    description: 'Optional release page URL'
+    required: false
+    default: ''
+  timeout:
+    description: 'Upload timeout in seconds'
+    required: false
+    default: '600'
+  historical:
+    description: 'Publish version metadata/file without moving latest.json (true|false)'
+    required: false
+    default: 'false'
+  allow-replace:
+    description: 'Allow replacing an existing version with different content (true|false)'
+    required: false
+    default: 'false'
+
+outputs:
+  manifest-url:
+    description: 'URL of the published manifest (latest.json, or versions/<version>.json for historical publishes)'
+    value: ${{ steps.publish.outputs.manifest-url }}
+  landing-url:
+    description: 'URL of the product landing page'
+    value: ${{ steps.publish.outputs.landing-url }}
+  http-status:
+    description: 'HTTP status returned by the publish API (201 created/replaced, 200 idempotent)'
+    value: ${{ steps.publish.outputs.http-status }}
+
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        # The token is passed through the environment only. It is never placed
+        # on a command line and the script never echoes it.
+        DIST_TOKEN: ${{ inputs.token }}
+        DIST_BASE_URL: ${{ inputs.base-url }}
+        DIST_PRODUCT: ${{ inputs.product }}
+        DIST_PLATFORM: ${{ inputs.platform }}
+        DIST_CHANNEL: ${{ inputs.channel }}
+        DIST_VERSION: ${{ inputs.version }}
+        DIST_VERSION_CODE: ${{ inputs.version-code }}
+        DIST_ARCH: ${{ inputs.arch }}
+        DIST_FILE: ${{ inputs.file }}
+        DIST_NOTES_FILE: ${{ inputs.notes-file }}
+        DIST_MANDATORY: ${{ inputs.mandatory }}
+        DIST_RELEASE_PAGE_URL: ${{ inputs.release-page-url }}
+        DIST_TIMEOUT: ${{ inputs.timeout }}
+        DIST_HISTORICAL: ${{ inputs.historical }}
+        DIST_ALLOW_REPLACE: ${{ inputs.allow-replace }}
+      run: |
+        set -euo pipefail
+        if [[ -n "${GITHUB_ACTIONS:-}" && -n "${DIST_TOKEN:-}" ]]; then
+          mask="${DIST_TOKEN//%/%25}"
+          mask="${mask//$'\n'/%0A}"
+          mask="${mask//$'\r'/%0D}"
+          echo "::add-mask::${mask}"
+        fi
+        script="${ACTION_PATH}/../../scripts/publish-dist.sh"
+        if [[ ! -f "$script" ]]; then
+          echo "::error::publish-dist.sh not found at $script"
+          exit 2
+        fi
+        bash "$script"
