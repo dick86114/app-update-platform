@@ -297,22 +297,37 @@ Authentication is checked before the request body is read. Product ownership
 Generated statically at `public/p/<product>/index.html` on every publish and
 rollback for that product:
 
-- Product display name from `DIST_PRODUCT_NAMES` (falls back to product ID).
-- For each platform, picks the `stable` channel's `latest.json`; if absent,
-  falls back to the first channel (alphabetically) that has a `latest.json`.
-  Platforms are ordered mac, android, then others.
-- Shows current version, publish time, release notes (HTML-escaped, rendered in
-  a `<pre>` block), optional release page link, download buttons and SHA-256.
+- Product display name from `DIST_PRODUCT_NAMES` (falls back to product ID),
+  shown with a generated monogram avatar and the subtitle 「官方安装包下载」.
+- **Only the `stable` channel is shown.** For each platform the page shows the
+  `stable` channel's `latest.json` and the `stable` versions directory. Other
+  channels (`beta`, `preview`, ...) are still published and readable through
+  the manifest API, but are never displayed on the public landing page — not
+  even as a fallback when stable is absent. Platforms without a stable
+  `latest.json` are omitted; when no platform has a stable release the page
+  renders an empty state (product name + 「暂无正式版本」). Platforms are
+  ordered mac, android, then others. Landing generation is triggered by every
+  publish/rollback (any channel) and always reflects the current stable state.
+- Shows the stable version pill, 「正式版」 tag, publish time, a hero
+  version/date chip (from the first platform), release notes (HTML-escaped,
+  rendered in a `pre-wrap` panel preserving line breaks), optional release page
+  link, large download buttons (with filename and human-readable size), and
+  collapsible details sections for SHA-256 checksums and history.
+- `releasePageURL` is rendered as 「查看发布说明」 only when it is an absolute
+  `http`/`https` URL with a host and no userinfo; other values are dropped.
+  All attributes and text are escaped via `html/template`.
 - Mac: one button per architecture present in the manifest (`arm64`,
-  `x86_64`); absent architectures are not shown.
+  `x86_64`), labelled Apple Silicon / Intel; absent architectures are not
+  shown.
 - Android: APK download button plus an embedded QR code (`<img>` with a
-  `data:image/png;base64,...` data URI) encoding the APK's static URL. No
-  external CDN, no JavaScript, no external fonts/images; CSS is inline and
-  responsive.
-- History: versions of the selected channel sorted semver-descending (current
+  `data:image/png;base64,...` data URI, generated at 256px and displayed at
+  176px) encoding the APK's static URL, laid out beside the button on wider
+  screens. No external CDN, no JavaScript, no external fonts/images; CSS is
+  inline, uses design tokens with `prefers-color-scheme` light/dark themes and
+  is responsive.
+- History: versions of the `stable` channel sorted semver-descending (current
   excluded, up to 50), each with direct asset links and a link to its version
-  manifest JSON.
-- Everything dynamic is HTML-escaped via `html/template`.
+  manifest JSON, inside a styled `<details>` element.
 
 ## 10. Security model
 
