@@ -21,8 +21,15 @@ export DIST_BASE_URL="http://127.0.0.1:8081"
 export DIST_TOKENS="mytoken=$(printf '%s' 'dev-token-mytoken' | sha256sum | awk '{print $1}')"
 export DIST_PRODUCT_NAMES="mytoken=MyToken"
 export DIST_SERVE_STATIC=true   # local only: serve /manifests, /files, /p
+# Optional management console (/admin + /api/v1/admin):
+export DIST_ADMIN_TOKEN_SHA256="$(printf '%s' 'dev-admin-password' | sha256sum | awk '{print $1}')"
+export DIST_ADMIN_STATIC_DIR="$PWD/../admin-web/dist"   # built admin SPA (index.html + assets/)
 go run ./cmd/dist-publisher
 ```
+
+Without `DIST_ADMIN_TOKEN_SHA256`, admin API calls return
+`503 admin_not_configured` and `/admin` shows an installation hint page;
+publishing and static reads are unaffected.
 
 On macOS use `shasum -a 256` instead of `sha256sum`.
 
@@ -142,6 +149,61 @@ curl -fsS -H "Authorization: Bearer $DIST_TOKEN" \
 This atomically points `latest.json` at the existing
 `versions/6.5.7.json` and regenerates `/p/mytoken/`.
 
+## Management console (`/admin`) and admin API
+
+Enable the management API by setting `DIST_ADMIN_TOKEN_SHA256` to the SHA-256
+of the admin password (never store the plaintext in the env file):
+
+```bash
+printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'   # macOS: shasum -a 256
+```
+
+Restart the service after adding it (`systemctl restart dist-publisher`, or
+`docker compose -f deploy/docker-compose.yml up -d --force-recreate`). Serve
+the built admin SPA from `DIST_ADMIN_STATIC_DIR` (default
+`/usr/local/share/dist-admin`; the integration image copies `admin-web/dist`
+there) and proxy `/admin` to `127.0.0.1:8081` in OpenResty
+(`deploy/openresty/app-dist.conf`). Sessions are in memory, so a restart logs
+everyone out.
+
+Quick curl smoke (cookie jar in a temp file):
+
+```bash
+BASE="http://127.0.0.1:8081"   # or https://download.<main-domain>
+JAR="$(mktemp)"
+curl -fsS -c "$JAR" -H 'Content-Type: application/json' \
+  -d '{"token":"your-admin-password"}' "$BASE/api/v1/admin/login"
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/session"
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/products"
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/products/mytoken/releases"
+# Edit product profile -> regenerates /p/<product>/
+curl -fsS -b "$JAR" -X PUT -H 'Content-Type: application/json' \
+  -d '{"name":"MyToken","tagline":"...","websiteURL":"https://github.com/dick86114/MyToken","releasesURL":"https://github.com/dick86114/MyToken/releases"}' \
+  "$BASE/api/v1/admin/products/mytoken/profile"
+# Upload icon (PNG/JPEG <= 512 KiB) / remove it
+curl -fsS -b "$JAR" -F 'file=@./icon.png' "$BASE/api/v1/admin/products/mytoken/icon"
+curl -fsS -b "$JAR" -X DELETE "$BASE/api/v1/admin/products/mytoken/icon"
+# Edit notes / displayName / rename a file (old URL stays valid)
+curl -fsS -b "$JAR" -X PATCH -H 'Content-Type: application/json' \
+  -d '{"notes":"new notes","assets":[{"arch":"arm64","filename":"MyToken-6.5.8-arm64.dmg","displayName":"macOS · Apple Silicon (arm64)"}]}' \
+  "$BASE/api/v1/admin/products/mytoken/releases/mac/stable/6.5.8"
+# Manual publish (multipart, same response as POST /api/v1/publish)
+curl -fsS -b "$JAR" -F platform=mac -F channel=stable -F version=6.5.8 -F arch=arm64 \
+  -F notes='release notes' -F file=@./MyToken-6.5.8-arm64.dmg \
+  "$BASE/api/v1/admin/products/mytoken/publish"
+# Rollback / set current
+curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
+  -d '{"platform":"mac","channel":"stable","version":"6.5.7"}' \
+  "$BASE/api/v1/admin/products/mytoken/rollback"
+```
+
+Admin scripts may also authenticate with `Authorization: Bearer <admin
+password>` instead of the session cookie. Login failures are rate-limited per
+IP (10 failures / 5 minutes → `429 rate_limited`). `/admin` is proxied to Go
+by `deploy/openresty/app-dist.conf`; `/api/` allows all methods and Go
+validates each endpoint. Icons are served from `/p/<product>/assets/icon-*`
+with immutable caching.
+
 ## Health & logs
 
 ```bash
@@ -167,7 +229,9 @@ docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env
 
 ## Backup & rollback (summary)
 
-- Back up `/srv/app-dist/manifests` and `/srv/app-dist/public` daily,
+- Back up `/srv/app-dist/manifests`, `/srv/app-dist/profiles` and
+  `/srv/app-dist/public` daily (profiles hold product names/taglines/links and
+  icon references; uploaded icons live under `public/p/<product>/assets/`),
   `/srv/app-dist/files` periodically, and `/etc/app-dist/dist-publisher.env`
   root-only.
 - Deployment rollback: remove `app-dist.conf` from the OpenResty include dir,
@@ -182,7 +246,7 @@ docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env
 
 ## Related documents
 
-- [`docs/protocol.md`](protocol.md) — manifest schema, API, error codes, URL
-  rules, security model.
+- [`docs/protocol.md`](protocol.md) — manifest schema, public + management
+  API, error codes, URL rules, landing page rules, security model.
 - [`deploy/README.md`](../deploy/README.md) — reconnaissance, installation,
   OpenResty/systemd setup, backup, rollback.

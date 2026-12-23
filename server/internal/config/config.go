@@ -16,6 +16,7 @@ import (
 const (
 	DefaultListenAddr        = "127.0.0.1:8081"
 	DefaultDataDir           = "/srv/app-dist"
+	DefaultAdminStaticDir    = "/usr/local/share/dist-admin"
 	DefaultMaxBodyBytes      = int64(1) << 30 // 1 GiB
 	DefaultMaxFileBytes      = int64(512) << 20
 	DefaultMaxManifestBytes  = int64(1) << 20
@@ -40,6 +41,13 @@ type Config struct {
 	Tokens map[string]string
 	// ProductNames maps product ID to a display name for landing pages.
 	ProductNames map[string]string
+	// AdminTokenSHA256 is the lowercase hex SHA-256 of the management token.
+	// When empty the admin API returns 503 admin_not_configured and /admin
+	// shows an installation hint page.
+	AdminTokenSHA256 string
+	// AdminStaticDir is the directory containing the built admin SPA
+	// (index.html and assets/). Defaults to /usr/local/share/dist-admin.
+	AdminStaticDir string
 
 	MaxBodyBytes     int64
 	MaxFileBytes     int64
@@ -93,6 +101,9 @@ func (c Config) WithDefaults() Config {
 	if c.ProductNames == nil {
 		c.ProductNames = map[string]string{}
 	}
+	if c.AdminStaticDir == "" {
+		c.AdminStaticDir = DefaultAdminStaticDir
+	}
 	return c
 }
 
@@ -138,6 +149,16 @@ func Load(getenv func(string) string) (Config, error) {
 		return cfg, err
 	}
 	cfg.ProductNames = names
+
+	if v := strings.ToLower(strings.TrimSpace(getenv("DIST_ADMIN_TOKEN_SHA256"))); v != "" {
+		if !isSHA256Hex(v) {
+			return cfg, errors.New("DIST_ADMIN_TOKEN_SHA256 must be 64 hex characters (SHA-256 of the admin token)")
+		}
+		cfg.AdminTokenSHA256 = v
+	}
+	if v := strings.TrimSpace(getenv("DIST_ADMIN_STATIC_DIR")); v != "" {
+		cfg.AdminStaticDir = v
+	}
 
 	if v := strings.TrimSpace(getenv("DIST_MAX_BODY_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)

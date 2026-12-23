@@ -17,6 +17,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/app-update-platform/server/internal/profile"
 )
 
 // QRCodeSize is the pixel width/height of the generated QR PNG.
@@ -31,6 +32,10 @@ const QRDisplaySize = 176
 type Page struct {
 	Product     string
 	ProductName string
+	Tagline     string
+	IconURL     string
+	WebsiteURL  string
+	ReleasesURL string
 	GeneratedAt time.Time
 	Platforms   []Platform
 }
@@ -64,29 +69,38 @@ type HistoryItem struct {
 type viewPlatform struct {
 	Platform       string
 	PlatformTitle  string
+	Anchor         string
 	Channel        string
 	Version        string
 	VersionCode    int64
 	PublishedAt    string
 	PublishedHuman string
 	Notes          string
+	NotesVersion   string
 	ReleasePageURL string
+	Subtitle       string
+	SummaryFile    string
+	SummarySize    string
+	ChecksumShort  string
 	Assets         []viewAsset
 	QRDataURI      template.URL
 	QRDisplaySize  int
+	QRURL          string
 	History        []viewHistory
 	IsMac          bool
 	IsAndroid      bool
 }
 
 type viewAsset struct {
-	Arch        string
-	Filename    string
-	URL         string
-	SHA256      string
-	Size        int64
-	SizeHuman   string
-	DownloadLbl string
+	Arch         string
+	Filename     string
+	DisplayName  string
+	DisplayLabel string
+	URL          string
+	SHA256       string
+	Size         int64
+	SizeHuman    string
+	DownloadLbl  string
 }
 
 type viewHistory struct {
@@ -101,10 +115,27 @@ type viewPage struct {
 	Product            string
 	ProductName        string
 	Monogram           string
-	HeroVersion        string
+	Tagline            string
+	IconURL            string
+	WebsiteURL         string
+	ReleasesURL        string
+	HeroLead           string
+	HeroDesc           string
+	HeroVersionChip    string
+	NavVersionChip     string
 	HeroPublishedHuman string
+	HeroMeta           string
+	HeroMac            bool
+	HeroAndroid        bool
+	SummaryVersion     string
+	NotesVersion       string
+	DownloadIntro      string
 	FooterPlatforms    string
 	GeneratedAt        string
+	HasNotes           bool
+	HasHistory         bool
+	AssetCount         int
+	HistoryCount       int
 	Platforms          []viewPlatform
 }
 
@@ -120,465 +151,685 @@ var pageTemplate = template.Must(template.New("landing").Funcs(template.FuncMap{
 <style>
 :root {
   color-scheme: light dark;
-  --bg: #f3f5fb;
-  --bg-top: #eef2fb;
-  --bg-glow: rgba(99, 102, 241, 0.14);
-  --bg-glow-2: rgba(14, 165, 233, 0.10);
-  --card: #ffffff;
-  --panel: #f6f8fc;
-  --text: #0f172a;
-  --text-soft: #334155;
-  --muted: #64748b;
-  --border: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.14);
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.10);
-  --accent-border: rgba(37, 99, 235, 0.22);
-  --accent-contrast: #ffffff;
-  --brand-from: #2563eb;
-  --brand-to: #4f46e5;
-  --btn-from: #2563eb;
-  --btn-to: #4f46e5;
-  --success: #15803d;
-  --success-bg: rgba(22, 163, 74, 0.12);
-  --success-border: rgba(22, 163, 74, 0.24);
-  --code-bg: #f1f5f9;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 14px 40px -18px rgba(15, 23, 42, 0.22);
-  --shadow-btn: 0 10px 22px -10px rgba(37, 99, 235, 0.55);
-  --shadow-btn-hover: 0 14px 28px -12px rgba(37, 99, 235, 0.65);
-  --radius-lg: 20px;
-  --radius-md: 14px;
-  --radius-sm: 10px;
-  --radius-pill: 999px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --bg: #ffffff;
+  --bg-alt: #f5f5f7;
+  --surface: #ffffff;
+  --surface-2: #f5f5f7;
+  --ink: #1d1d1f;
+  --ink-2: #424246;
+  --muted: #6e6e73;
+  --hair: rgba(0, 0, 0, 0.1);
+  --hair-soft: rgba(0, 0, 0, 0.06);
+  --accent: #0066cc;
+  --accent-hover: #0058b0;
+  --btn-bg: #0071e3;
+  --btn-hover: #0062c4;
+  --accent-soft: rgba(0, 113, 227, 0.09);
+  --accent-line: rgba(0, 113, 227, 0.22);
+  --green: #1a7f37;
+  --green-bg: rgba(52, 199, 89, 0.14);
+  --stage-1: #e9f3ff;
+  --stage-2: #f7faff;
+  --card-mac: linear-gradient(155deg, #edf5ff 0%, #f7f9fc 70%);
+  --card-android: linear-gradient(155deg, #ecf9f0 0%, #f7f9fc 70%);
+  --shadow-stage: 0 44px 90px -54px rgba(0, 64, 150, 0.45);
+  --shadow-pop: 0 26px 60px -26px rgba(15, 40, 80, 0.35), 0 2px 6px rgba(15, 40, 80, 0.06);
+  --nav-bg: rgba(255, 255, 255, 0.72);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0a0e17;
-    --bg-top: #0d1320;
-    --bg-glow: rgba(59, 130, 246, 0.16);
-    --bg-glow-2: rgba(99, 102, 241, 0.12);
-    --card: #121927;
-    --panel: #0e1524;
-    --text: #eef2f9;
-    --text-soft: #cbd5e1;
-    --muted: #94a3b8;
-    --border: rgba(148, 163, 184, 0.14);
-    --border-strong: rgba(148, 163, 184, 0.24);
-    --accent: #60a5fa;
-    --accent-strong: #93c5fd;
-    --accent-soft: rgba(96, 165, 250, 0.12);
-    --accent-border: rgba(96, 165, 250, 0.30);
-    --success: #4ade80;
-    --success-bg: rgba(34, 197, 94, 0.14);
-    --success-border: rgba(74, 222, 128, 0.28);
-    --code-bg: #0b1220;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 18px 46px -20px rgba(0, 0, 0, 0.7);
-    --shadow-btn: 0 12px 26px -12px rgba(37, 99, 235, 0.65);
-    --shadow-btn-hover: 0 16px 32px -12px rgba(37, 99, 235, 0.75);
+    --bg: #000000;
+    --bg-alt: #101012;
+    --surface: #161618;
+    --surface-2: #1c1c1f;
+    --ink: #f5f5f7;
+    --ink-2: #cfcfd4;
+    --muted: #9c9ca3;
+    --hair: rgba(255, 255, 255, 0.13);
+    --hair-soft: rgba(255, 255, 255, 0.08);
+    --accent: #2997ff;
+    --accent-hover: #57adff;
+    --btn-bg: #0a6ad1;
+    --btn-hover: #095cb8;
+    --accent-soft: rgba(41, 151, 255, 0.14);
+    --accent-line: rgba(41, 151, 255, 0.32);
+    --green: #56d97c;
+    --green-bg: rgba(48, 209, 88, 0.16);
+    --stage-1: #0f1c2e;
+    --stage-2: #0b0d11;
+    --card-mac: linear-gradient(155deg, #101a29 0%, #141519 72%);
+    --card-android: linear-gradient(155deg, #0e1f18 0%, #141519 72%);
+    --shadow-stage: 0 44px 90px -54px rgba(0, 0, 0, 0.9);
+    --shadow-pop: 0 26px 60px -26px rgba(0, 0, 0, 0.8), 0 2px 6px rgba(0, 0, 0, 0.4);
+    --nav-bg: rgba(22, 22, 24, 0.72);
   }
 }
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
 body {
   margin: 0;
-  min-height: 100vh;
-  background-color: var(--bg);
-  background-image:
-    radial-gradient(60rem 32rem at 50% -12rem, var(--bg-glow), transparent 70%),
-    radial-gradient(40rem 28rem at 100% 0%, var(--bg-glow-2), transparent 70%),
-    linear-gradient(180deg, var(--bg-top), var(--bg) 24rem);
-  background-repeat: no-repeat;
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
-  line-height: 1.6;
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-.page { width: 100%; max-width: 820px; margin: 0 auto; padding: clamp(1.75rem, 5vw, 3.25rem) clamp(1rem, 4vw, 1.5rem) 3rem; }
-.hero { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.75rem; }
-.monogram {
-  flex: 0 0 auto;
-  width: 68px;
-  height: 68px;
-  display: grid;
-  place-items: center;
-  border-radius: 20px;
-  background: linear-gradient(135deg, var(--brand-from), var(--brand-to));
-  color: #ffffff;
-  font-size: 2rem;
+a { color: var(--accent); }
+button, summary { font-family: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+.skip {
+  position: absolute; left: 16px; top: -64px; z-index: 80; padding: 10px 16px; border-radius: 999px;
+  background: var(--btn-bg); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none;
+}
+.skip:focus { top: 14px; }
+.wrap { width: min(1200px, calc(100% - 48px)); margin: 0 auto; }
+
+/* Nav */
+.nav {
+  position: sticky; top: 0; z-index: 50;
+  background: var(--nav-bg);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--hair-soft);
+}
+.nav-in { height: 52px; display: flex; align-items: center; gap: 22px; }
+.nav-brand { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--ink); font-size: 17px; font-weight: 650; letter-spacing: -0.015em; min-width: 0; }
+.nav-mark { width: 26px; height: 26px; border-radius: 7px; overflow: hidden; display: grid; place-items: center; flex: 0 0 auto; box-shadow: 0 3px 8px -3px rgba(10, 25, 45, 0.5); }
+.nav-mark img { width: 26px; height: 26px; display: block; object-fit: cover; }
+.mark-mono { width: 100%; height: 100%; display: grid; place-items: center; background: linear-gradient(135deg, #1c2532, #2f6fed); color: #ffffff; font-size: 13px; font-weight: 700; line-height: 1; }
+.nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-div { width: 1px; height: 16px; background: var(--hair); margin: 0 2px; flex: 0 0 auto; }
+.nav-brand small { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.nav-links { display: flex; align-items: center; gap: 4px; margin: 0 auto; }
+.nav-links a { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 999px; color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 500; transition: background-color 0.15s ease, color 0.15s ease; }
+.nav-links a:hover { background: var(--accent-soft); color: var(--ink); }
+.nav-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.nav-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+  background: var(--green-bg); color: var(--green); font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+.nav-release { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); text-decoration: none; font-size: 13px; font-weight: 550; white-space: nowrap; }
+.nav-release:hover { text-decoration: underline; }
+.nav-release svg { width: 12px; height: 12px; }
+
+/* Hero */
+.hero {
+  background:
+    radial-gradient(46rem 30rem at 82% 16%, rgba(120, 180, 255, 0.22), transparent 68%),
+    linear-gradient(180deg, var(--bg) 0%, var(--stage-2) 72%, var(--bg) 100%);
+  padding: 66px 0 70px;
+}
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr); gap: 54px; align-items: center; }
+.hero-copy { min-width: 0; }
+.release-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.release-line .nav-pill { padding: 4px 10px; }
+.hero h1 {
+  margin: 18px 0 14px;
+  font-size: clamp(3.4rem, 7.2vw, 6.4rem);
+  line-height: 0.96;
+  letter-spacing: -0.052em;
   font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  box-shadow: 0 12px 28px -10px rgba(37, 99, 235, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  overflow-wrap: anywhere;
+}
+.hero-lead {
+  margin: 0;
+  max-width: 520px;
+  font-size: clamp(1.2rem, 2.05vw, 1.5rem);
+  line-height: 1.42;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  color: var(--ink);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.hero-desc { margin: 14px 0 0; max-width: 500px; font-size: 16px; line-height: 1.62; color: var(--muted); }
+.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 28px; }
+.pill-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 50px; padding: 0 26px; border-radius: 999px;
+  font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid transparent;
+  transition: background-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.pill-btn svg { width: 17px; height: 17px; }
+.pill-btn-primary { background: var(--btn-bg); color: #fff; box-shadow: 0 10px 24px -12px rgba(0, 113, 227, 0.8); }
+.pill-btn-primary:hover { background: var(--btn-hover); }
+.pill-btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--hair); }
+.pill-btn-secondary:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.pill-btn:active { transform: scale(0.98); }
+.hero-meta { margin: 18px 0 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hero-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 20px; }
+.hero-links a { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-size: 14px; font-weight: 550; text-decoration: none; }
+.hero-links a:hover { text-decoration: underline; }
+.hero-links svg { width: 13px; height: 13px; }
+
+/* Product stage */
+.stage-wrap { min-width: 0; }
+.stage {
+  position: relative; border-radius: 32px; padding: 34px 24px 24px;
+  background:
+    radial-gradient(28rem 20rem at 18% 0%, rgba(255, 255, 255, 0.7), transparent 62%),
+    linear-gradient(160deg, var(--stage-1), var(--stage-2));
+  border: 1px solid var(--hair-soft);
+  box-shadow: var(--shadow-stage);
+}
+@media (prefers-color-scheme: dark) {
+  .stage { background: radial-gradient(28rem 20rem at 18% 0%, rgba(60, 130, 230, 0.18), transparent 62%), linear-gradient(160deg, var(--stage-1), var(--stage-2)); }
+}
+.app-badge {
+  position: absolute; top: -22px; left: 22px; width: 70px; height: 70px; border-radius: 18px; overflow: hidden;
+  box-shadow: 0 16px 32px -14px rgba(10, 25, 45, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  border: 3px solid var(--surface); background: var(--surface);
+}
+.app-badge img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.monogram {
+  width: 100%; height: 100%; display: grid; place-items: center;
+  background: linear-gradient(135deg, #1c2532, #2f6fed);
+  color: #ffffff; font-size: 2rem; font-weight: 700; line-height: 1; letter-spacing: -0.02em;
   user-select: none;
 }
-.hero-text { min-width: 0; }
-.hero h1 { margin: 0; font-size: clamp(1.75rem, 4.5vw, 2.25rem); line-height: 1.15; letter-spacing: -0.025em; font-weight: 700; }
-.subtitle { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.98rem; }
-.hero-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.24rem 0.7rem;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-strong);
-  background: var(--card);
-  color: var(--text-soft);
-  font-size: 0.8rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+.menubar {
+  display: flex; align-items: center; gap: 12px; min-height: 34px; padding: 0 12px; margin-top: 18px;
+  background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(0, 0, 0, 0.06); border-radius: 11px;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  font-size: 12px; color: #1d1d1f;
+  box-shadow: 0 6px 18px -12px rgba(15, 30, 50, 0.35);
 }
-.chip-stable { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); font-weight: 600; }
-.chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: clamp(1.15rem, 4vw, 1.75rem);
-  margin-bottom: 1.25rem;
-  box-shadow: var(--shadow-card);
+@media (prefers-color-scheme: dark) {
+  .menubar { background: rgba(38, 40, 46, 0.88); border-color: rgba(255, 255, 255, 0.1); color: #f0f0f2; }
 }
-.platform-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1rem; flex-wrap: wrap; }
-.platform-identity { display: flex; align-items: center; gap: 0.875rem; min-width: 0; }
-.platform-icon {
-  flex: 0 0 auto;
-  width: 46px;
-  height: 46px;
-  display: grid;
-  place-items: center;
-  border-radius: 14px;
-  background: var(--accent-soft);
-  border: 1px solid var(--border);
-  color: var(--accent);
+.mb-left { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; min-width: 0; }
+.mb-left > .mb-mark { width: 16px; height: 16px; border-radius: 4px; overflow: hidden; display: grid; place-items: center; flex: 0 0 auto; }
+.mb-mark img { width: 16px; height: 16px; display: block; object-fit: cover; }
+.mb-mark .mark-mono { font-size: 9px; }
+.mb-menu { display: flex; gap: 12px; color: inherit; opacity: 0.74; font-weight: 500; }
+.mb-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; font-weight: 550; white-space: nowrap; }
+.mb-meter { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 6px; background: rgba(0, 113, 227, 0.12); color: #005bb8; font-weight: 650; }
+@media (prefers-color-scheme: dark) { .mb-meter { background: rgba(41, 151, 255, 0.2); color: #7cc0ff; } }
+.summary {
+  margin: 18px auto 0; width: calc(100% - 12px); padding: 16px;
+  background: rgba(255, 255, 255, 0.92); border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 22px;
+  -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: var(--shadow-pop); color: #1d1d1f;
 }
-.platform-icon svg { width: 26px; height: 26px; display: block; }
-.platform-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
-.platform-title-row h2 { margin: 0; font-size: 1.3rem; line-height: 1.25; letter-spacing: -0.015em; }
-.pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.12rem 0.62rem;
-  border-radius: var(--radius-pill);
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font-size: 0.82rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.01em;
+@media (prefers-color-scheme: dark) {
+  .summary { background: rgba(30, 32, 37, 0.94); border-color: rgba(255, 255, 255, 0.12); color: #f5f5f7; }
 }
-.tag-stable {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.12rem 0.6rem;
-  border-radius: var(--radius-pill);
-  background: var(--success-bg);
-  border: 1px solid var(--success-border);
-  color: var(--success);
-  font-size: 0.76rem;
-  font-weight: 600;
+.summary-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.summary-title { min-width: 0; }
+.summary-title strong { display: block; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.summary-title span { font-size: 12px; color: #6e6e73; }
+@media (prefers-color-scheme: dark) { .summary-title span { color: #9c9ca3; } }
+.summary-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; padding: 10px 0; border-top: 1px solid rgba(0, 0, 0, 0.08); }
+@media (prefers-color-scheme: dark) { .summary-row { border-top-color: rgba(255, 255, 255, 0.1); } }
+.summary-plat { font-size: 13.5px; font-weight: 650; }
+.summary-ver { font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(118, 118, 128, 0.14); }
+.summary-file { flex: 1 1 100%; font-family: var(--mono); font-size: 11.5px; color: #6e6e73; overflow-wrap: anywhere; }
+.summary-size { font-size: 12px; color: #6e6e73; font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme: dark) { .summary-file, .summary-size { color: #9c9ca3; } }
+.summary-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, 0.08); font-size: 12px; font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme: dark) { .summary-foot { border-top-color: rgba(255, 255, 255, 0.1); } }
+.summary-status { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: #1a7f37; }
+@media (prefers-color-scheme: dark) { .summary-status { color: #56d97c; } }
+.summary-status .dot { width: 6px; height: 6px; }
+.summary-foot a { font-weight: 600; text-decoration: none; }
+.summary-foot a:hover { text-decoration: underline; }
+.summary-empty strong { display: block; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.summary-empty p { margin: 6px 0 0; font-size: 13px; color: #6e6e73; }
+@media (prefers-color-scheme: dark) { .summary-empty p { color: #9c9ca3; } }
+.stage-caption { margin: 12px 2px 0; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* Sections */
+.section { padding: 84px 0; }
+.section-alt { background: var(--bg-alt); }
+.sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 32px; }
+.sec-head h2 { margin: 0; font-size: clamp(2rem, 3.5vw, 2.75rem); line-height: 1.08; font-weight: 700; letter-spacing: -0.035em; }
+.sec-head p { margin: 0 0 4px; max-width: 340px; font-size: 15px; line-height: 1.55; color: var(--muted); text-align: right; }
+
+/* Platform cards */
+.platform-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: stretch; }
+.platform-card {
+  display: flex; flex-direction: column; padding: 30px; border-radius: 28px;
+  border: 1px solid var(--hair-soft);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  min-width: 0;
 }
-.tag-stable::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.meta { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
-.release-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.35rem 0.65rem;
-  border-radius: var(--radius-sm);
-  color: var(--accent);
-  text-decoration: none;
-  font-size: 0.875rem;
-  font-weight: 600;
-  transition: background-color 0.15s ease, color 0.15s ease;
+.platform-card.mac { background: var(--card-mac); }
+.platform-card.android { background: var(--card-android); }
+.platform-card.other { background: var(--bg-alt); }
+.pc-head { display: flex; align-items: center; gap: 14px; }
+.pc-icon {
+  width: 50px; height: 50px; flex: 0 0 auto; border-radius: 14px; display: grid; place-items: center;
+  background: var(--surface); border: 1px solid var(--hair-soft); color: var(--accent);
+  box-shadow: 0 6px 14px -10px rgba(10, 30, 60, 0.35);
 }
-.release-link:hover { background: var(--accent-soft); color: var(--accent-strong); }
-.release-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.release-link svg { width: 14px; height: 14px; }
-.notes { margin-top: 1.15rem; }
-.notes h3 { margin: 0 0 0.45rem; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; color: var(--muted); }
+.platform-card.android .pc-icon { color: var(--green); }
+.pc-icon svg { width: 25px; height: 25px; }
+.pc-head h3 { margin: 0; font-size: 27px; line-height: 1.15; font-weight: 650; letter-spacing: -0.025em; }
+.pc-head p { margin: 2px 0 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.pc-ver { margin-left: auto; align-self: flex-start; font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hair-soft); color: var(--ink-2); white-space: nowrap; }
+.pc-assets { margin-top: 22px; }
+.pc-asset { padding-top: 18px; border-top: 1px solid var(--hair); }
+.pc-asset + .pc-asset { margin-top: 18px; }
+.pc-file { min-width: 0; }
+.pc-name { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.012em; overflow-wrap: anywhere; }
+.pc-meta { margin: 5px 0 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pc-btn {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 52px; margin-top: 16px; padding: 0 20px;
+  border-radius: 999px; background: var(--btn-bg); color: #fff; text-decoration: none; font-size: 16px; font-weight: 600;
+  box-shadow: 0 10px 24px -14px rgba(0, 113, 227, 0.85);
+  transition: background-color 0.16s ease, transform 0.12s ease;
+}
+.pc-btn:hover { background: var(--btn-hover); }
+.pc-btn:active { transform: scale(0.985); }
+.pc-btn svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.pc-btn span { overflow-wrap: anywhere; }
+.pc-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 15px; }
+.pc-links a { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-size: 13.5px; font-weight: 550; text-decoration: none; }
+.pc-links a:hover { text-decoration: underline; }
+.pc-links svg { width: 12px; height: 12px; }
+.pc-qr {
+  display: flex; align-items: center; gap: 16px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--hair);
+}
+.pc-qr-box { width: 132px; height: 132px; flex: 0 0 auto; padding: 9px; background: #fff; border-radius: 16px; border: 1px solid var(--hair-soft); box-shadow: 0 12px 26px -18px rgba(10, 25, 45, 0.45); }
+.pc-qr-box img { display: block; width: 100%; height: 100%; image-rendering: pixelated; border-radius: 4px; }
+.pc-qr-copy { min-width: 0; }
+.pc-qr-copy strong { display: block; font-size: 15px; font-weight: 650; }
+.pc-qr-copy p { margin: 4px 0 0; font-size: 14px; line-height: 1.55; color: var(--muted); }
+.pc-qr-copy code { display: inline-block; margin-top: 7px; font-family: var(--mono); font-size: 12px; color: var(--ink-2); word-break: break-all; }
+
+/* Release notes editorial */
+.notes-grid { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 56px; align-items: start; }
+.notes-aside { position: sticky; top: 80px; }
+.notes-aside h2 { margin: 0 0 12px; font-size: clamp(2rem, 3.5vw, 2.75rem); line-height: 1.08; font-weight: 700; letter-spacing: -0.035em; }
+.notes-aside .aside-meta { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.notes-aside .aside-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 14px; min-height: 32px; font-size: 14px; font-weight: 550; text-decoration: none; }
+.notes-aside .aside-link:hover { text-decoration: underline; }
+.notes-aside .aside-link svg { width: 13px; height: 13px; }
+.notes-main { min-width: 0; }
+.note-block { padding: 4px 0 22px; border-top: 1px solid var(--hair); }
+.note-block:first-child { padding-top: 0; border-top: 0; }
+.note-block + .note-block { padding-top: 22px; }
+.note-block h3 { margin: 0 0 10px; font-size: 14px; font-weight: 650; color: var(--ink); letter-spacing: 0.01em; }
 .notes-body {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 0.875rem 1rem;
   font-family: inherit;
-  font-size: 0.9rem;
-  line-height: 1.65;
-  color: var(--text-soft);
+  font-size: 17px;
+  line-height: 1.7;
+  color: var(--ink-2);
 }
-.downloads { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1.15rem; }
-.btn {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  min-height: 68px;
-  padding: 0.9rem 1.15rem;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--btn-from), var(--btn-to));
-  color: var(--accent-contrast);
-  text-decoration: none;
-  box-shadow: var(--shadow-btn);
-  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+
+/* Checksum & history accordions */
+.acc-panel { background: var(--surface); border: 1px solid var(--hair-soft); border-radius: 28px; overflow: hidden; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03); }
+.acc + .acc { border-top: 1px solid var(--hair); }
+.acc summary {
+  display: flex; align-items: center; gap: 12px; min-height: 78px; padding: 0 28px; cursor: pointer; list-style: none;
+  font-size: 20px; font-weight: 650; letter-spacing: -0.02em; color: var(--ink);
+  transition: background-color 0.15s ease;
 }
-.btn:hover { transform: translateY(-1px); filter: brightness(1.06); box-shadow: var(--shadow-btn-hover); }
-.btn:active { transform: translateY(0); filter: brightness(0.98); }
-.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.btn-icon {
-  flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+.acc summary::-webkit-details-marker { display: none; }
+.acc summary::marker { content: ""; }
+.acc summary:hover { background: var(--hair-soft); }
+.acc summary:focus-visible { outline-offset: -4px; border-radius: 24px; }
+.acc-hint { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.acc-plus { width: 18px; height: 18px; color: var(--muted); transition: transform 0.2s ease; flex: 0 0 auto; }
+.acc[open] .acc-plus { transform: rotate(45deg); }
+.acc-body { padding: 0 28px 26px; }
+.hash-row { padding: 14px 0; border-top: 1px solid var(--hair); }
+.hash-row:first-child { border-top: 0; padding-top: 2px; }
+.hash-file { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; }
+.hash-file span { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--muted); }
+.hash-code {
+  display: block; padding: 11px 13px; border-radius: 12px; background: var(--bg-alt);
+  font-family: var(--mono); font-size: 13px; line-height: 1.55; color: var(--ink-2);
+  overflow-wrap: anywhere; word-break: break-all; user-select: all; -webkit-user-select: all;
 }
-.btn-icon svg { width: 20px; height: 20px; display: block; }
-.btn-text { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; text-align: left; }
-.btn-title { font-size: 1rem; font-weight: 600; line-height: 1.3; }
-.btn-sub { font-size: 0.78rem; font-weight: 400; opacity: 0.88; overflow-wrap: anywhere; word-break: break-all; font-variant-numeric: tabular-nums; }
-.android-grid { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.15rem; }
-.android-grid .downloads { margin-top: 0; flex: 1 1 auto; }
-.qr {
-  margin: 0 auto;
-  padding: 0.65rem 0.65rem 0.55rem;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: #ffffff;
-  box-shadow: 0 8px 22px -14px rgba(15, 23, 42, 0.35);
-  width: fit-content;
-  text-align: center;
-}
-.qr img { display: block; width: 176px; height: 176px; image-rendering: pixelated; border-radius: 4px; }
-.qr figcaption { margin-top: 0.35rem; color: #475569; font-size: 0.78rem; font-weight: 500; }
-@media (min-width: 600px) {
-  .android-grid { flex-direction: row; align-items: center; gap: 1.25rem; }
-  .android-grid .downloads { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
-  .android-grid .downloads .btn { min-height: 76px; }
-  .qr { flex: 0 0 auto; margin: 0; }
-}
-.disclosure {
-  margin-top: 1.15rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--panel);
-  overflow: hidden;
-}
-.disclosure summary {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.75rem 0.95rem;
-  cursor: pointer;
-  list-style: none;
-  color: var(--text-soft);
-  font-size: 0.88rem;
-  font-weight: 600;
-  border-radius: var(--radius-md);
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.disclosure summary::-webkit-details-marker { display: none; }
-.disclosure summary::marker { content: ""; }
-.disclosure summary:hover { background: var(--accent-soft); color: var(--text); }
-.disclosure summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.disclosure .chev { flex: 0 0 auto; color: var(--muted); transition: transform 0.18s ease; }
-.disclosure[open] .chev { transform: rotate(90deg); }
-.summary-hint { margin-left: auto; color: var(--muted); font-size: 0.78rem; font-weight: 500; font-variant-numeric: tabular-nums; }
-.disclosure-body { padding: 0.15rem 0.95rem 0.95rem; }
-.checksum-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
-.checksum-list li { display: flex; flex-direction: column; gap: 0.3rem; }
-.checksum-file { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
-.checksum-hash {
-  display: block;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--code-bg);
-  color: var(--text-soft);
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  font-size: 0.78rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  word-break: break-all;
-  user-select: all;
-  -webkit-user-select: all;
-}
-.history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.65rem; }
-.history-item {
-  padding: 0.7rem 0.8rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-}
-.history-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.6rem; }
-.history .ver { font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.history .date { color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
-.hist-links { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; margin-top: 0.35rem; }
-.hist-links a { color: var(--accent); text-decoration: none; font-size: 0.8rem; overflow-wrap: anywhere; word-break: break-all; }
+.hist-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+.hist-col { min-width: 0; }
+.hist-col h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.hist-item { padding: 12px 0; border-top: 1px solid var(--hair); }
+.hist-item:first-of-type { border-top: 0; }
+.hist-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.hist-ver { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.hist-date { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hist-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 13px; }
+.hist-links a { text-decoration: none; overflow-wrap: anywhere; }
 .hist-links a:hover { text-decoration: underline; }
-.hist-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.empty { text-align: center; padding: 3rem 1.5rem; }
+
+/* Empty state */
+.card.empty {
+  background: var(--surface); border: 1px solid var(--hair-soft); border-radius: 28px;
+  padding: 48px 24px; text-align: center; max-width: 640px; margin: 0 auto;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
 .empty-icon {
-  width: 64px;
-  height: 64px;
-  margin: 0 auto 1rem;
-  display: grid;
-  place-items: center;
-  border-radius: 18px;
-  background: var(--accent-soft);
-  border: 1px solid var(--border);
-  color: var(--accent);
+  width: 72px; height: 72px; margin: 0 auto 18px; border-radius: 20px; overflow: hidden;
+  display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--hair-soft);
+  box-shadow: 0 12px 26px -18px rgba(10, 25, 45, 0.45);
 }
-.empty-icon svg { width: 30px; height: 30px; }
-.empty h2 { margin: 0 0 0.35rem; font-size: 1.2rem; letter-spacing: -0.015em; }
-.empty p { margin: 0; color: var(--muted); font-size: 0.9rem; }
-.footer {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.2rem;
-  margin-top: 2.25rem;
-  text-align: center;
-  color: var(--muted);
-  font-size: 0.8rem;
+.empty-icon img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.empty-icon .monogram { font-size: 2rem; }
+.empty h2 { margin: 0 0 8px; font-size: 1.5rem; letter-spacing: -0.02em; }
+.empty p { margin: 0; color: var(--muted); font-size: 15px; }
+
+/* Footer */
+.footer { border-top: 1px solid var(--hair-soft); padding: 26px 0 40px; font-size: 12.5px; color: var(--muted); }
+.footer-in { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; }
+.footer-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.footer-brand .f-mark { width: 22px; height: 22px; border-radius: 6px; overflow: hidden; display: grid; place-items: center; flex: 0 0 auto; }
+.f-mark img { width: 22px; height: 22px; display: block; object-fit: cover; }
+.f-mark .mark-mono { font-size: 11px; }
+.footer a { color: var(--accent); text-decoration: none; }
+.footer a:hover { text-decoration: underline; }
+.footer-generated { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 980px) {
+  .hero-grid { grid-template-columns: 1fr; gap: 46px; }
+  .hero { padding: 44px 0 56px; }
+  .stage-wrap { max-width: 560px; margin: 0 auto; width: 100%; }
+  .notes-grid { grid-template-columns: 1fr; gap: 22px; }
+  .notes-aside { position: static; }
+  .sec-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .sec-head p { text-align: left; max-width: 460px; }
 }
-.footer-brand { font-weight: 500; }
-.footer-generated { font-size: 0.72rem; opacity: 0.7; font-variant-numeric: tabular-nums; }
-@media (max-width: 480px) {
-  .monogram { width: 56px; height: 56px; border-radius: 16px; font-size: 1.65rem; }
-  .notes-body { font-size: 0.86rem; }
-  .btn { padding: 0.85rem 1rem; gap: 0.75rem; }
+@media (max-width: 760px) {
+  body { font-size: 16px; }
+  .wrap { width: calc(100% - 36px); }
+  .nav-in { height: 48px; gap: 10px; }
+  .nav-links { display: none; }
+  .nav-brand small, .nav-brand .nav-div { display: none; }
+  .nav-release { display: none; }
+  .nav-right { gap: 8px; }
+  .nav-pill { max-width: 52vw; overflow: hidden; text-overflow: ellipsis; }
+  .hero { padding: 30px 0 42px; }
+  .hero h1 { margin: 14px 0 12px; font-size: clamp(2.9rem, 15vw, 4.4rem); }
+  .hero-lead { font-size: 20px; }
+  .hero-desc { font-size: 15px; }
+  .hero-cta { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 22px; }
+  .pill-btn { min-height: 50px; width: 100%; }
+  .hero-meta { font-size: 12.5px; }
+  .hero-links { margin-top: 16px; }
+  .stage { padding: 32px 12px 14px; border-radius: 26px; }
+  .app-badge { width: 58px; height: 58px; top: -18px; left: 16px; border-radius: 15px; }
+  .monogram { font-size: 1.65rem; }
+  .menubar { padding: 0 9px; gap: 8px; font-size: 12px; min-height: 32px; }
+  .mb-menu { display: none; }
+  .mb-right { gap: 7px; }
+  .summary { width: 100%; margin-top: 14px; padding: 12px; border-radius: 18px; }
+  .section { padding: 56px 0; }
+  .sec-head { margin-bottom: 24px; }
+  .platform-grid { grid-template-columns: 1fr; gap: 16px; }
+  .platform-card { padding: 22px; border-radius: 24px; }
+  .pc-head h3 { font-size: 24px; }
+  .platform-card .pc-ver { display: none; }
+  .pc-btn { font-size: 15px; padding: 0 14px; }
+  .pc-qr { flex-direction: column; align-items: center; text-align: center; gap: 14px; }
+  .pc-qr-box { width: 150px; height: 150px; }
+  .notes-grid { gap: 18px; }
+  .notes-body { font-size: 16px; }
+  .acc summary { min-height: 68px; padding: 0 18px; font-size: 17px; gap: 9px; }
+  .acc-hint { font-size: 12px; }
+  .acc-body { padding: 0 18px 20px; }
+  .hash-code { font-size: 12.5px; padding: 10px; }
+  .hist-grid { grid-template-columns: 1fr; gap: 20px; }
+  .footer { padding: 22px 0 32px; }
+  .footer-in { flex-direction: column; align-items: flex-start; gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .btn, .disclosure .chev, .disclosure summary, .release-link { transition: none; }
-  .btn:hover { transform: none; }
+  *, *::before, *::after { transition-duration: 0.001ms !important; animation: none !important; scroll-behavior: auto !important; }
+  .pill-btn:active, .pc-btn:active { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .nav, .menubar, .summary { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); }
+  .summary { border-color: var(--hair); }
+}
+@media (prefers-contrast: more) {
+  :root { --hair: rgba(0, 0, 0, 0.32); --hair-soft: rgba(0, 0, 0, 0.24); --muted: #3c3c40; }
 }
 </style>
 </head>
 <body>
-<main class="page">
-  <header class="hero">
-    <div class="monogram" aria-hidden="true">{{.Monogram}}</div>
-    <div class="hero-text">
-      <h1>{{.ProductName}}</h1>
-      <p class="subtitle">官方安装包下载</p>
-      {{if .HeroVersion}}
-      <div class="hero-chips">
-        <span class="chip chip-stable"><span class="chip-dot" aria-hidden="true"></span>正式版 v{{.HeroVersion}}</span>
-        {{if .HeroPublishedHuman}}<span class="chip">发布于 {{.HeroPublishedHuman}}</span>{{end}}
-      </div>
-      {{end}}
+<a class="skip" href="#top">跳到内容</a>
+{{if .Platforms}}
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="nav-brand" href="#top" aria-label="{{.ProductName}} 下载页顶部">
+      <span class="nav-mark">{{if .IconURL}}<img src="{{.IconURL}}" alt="" width="26" height="26">{{else}}<span class="mark-mono" aria-hidden="true">{{.Monogram}}</span>{{end}}</span>
+      <span class="nav-name">{{.ProductName}}</span>
+      <span class="nav-div" aria-hidden="true"></span>
+      <small>下载</small>
+    </a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#download">下载</a>
+      {{if .HasNotes}}<a href="#notes">更新说明</a>{{end}}
+      <a href="#checksum">校验值</a>
+      {{if .HasHistory}}<a href="#history">历史版本</a>{{end}}
+    </nav>
+    <div class="nav-right">
+      <span class="nav-pill"><span class="dot" aria-hidden="true"></span>{{.NavVersionChip}} 正式版</span>
+      {{if .ReleasesURL}}<a class="nav-release" href="{{.ReleasesURL}}" target="_blank" rel="noopener noreferrer">发布页<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
     </div>
-  </header>
-  {{range .Platforms}}
-  <section class="card platform platform-{{.Platform}}">
-    <div class="platform-head">
-      <div class="platform-identity">
-        <span class="platform-icon" aria-hidden="true">
-          {{if .IsMac}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="11.5" rx="2.2"/><path d="M2 19.5h20"/></svg>{{else if .IsAndroid}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 10a4.5 4.5 0 0 1 9 0"/><path d="M8.2 6.6 6.8 5.2M15.8 6.6l1.4-1.4"/><rect x="7.5" y="10" width="9" height="8" rx="2"/><path d="M9 18v1.6M15 18v1.6"/><circle cx="10.3" cy="12.6" r=".5" fill="currentColor" stroke="none"/><circle cx="13.7" cy="12.6" r=".5" fill="currentColor" stroke="none"/></svg>{{else}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>{{end}}
-        </span>
-        <div>
-          <div class="platform-title-row">
-            <h2>{{.PlatformTitle}}</h2>
-            <span class="pill">v{{.Version}}</span>
-            <span class="tag-stable">正式版</span>
-          </div>
-          <p class="meta">发布于 {{.PublishedHuman}}</p>
+  </div>
+</header>
+{{end}}
+<main id="top">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        {{if .Platforms}}
+        <div class="release-line">
+          <span class="nav-pill"><span class="dot" aria-hidden="true"></span>{{.HeroVersionChip}}</span>
+          {{if .HeroPublishedHuman}}<span>发布于 {{.HeroPublishedHuman}}</span>{{end}}
+        </div>
+        {{end}}
+        <h1 id="hero-title">{{.ProductName}}</h1>
+        <p class="hero-lead">{{.HeroLead}}</p>
+        <p class="hero-desc">{{.HeroDesc}}</p>
+        {{if .Platforms}}
+        <div class="hero-cta">
+          {{if .HeroMac}}<a class="pill-btn pill-btn-primary" href="#macos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>下载 macOS 版</a>{{end}}
+          {{if .HeroAndroid}}<a class="pill-btn {{if .HeroMac}}pill-btn-secondary{{else}}pill-btn-primary{{end}}" href="#android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>下载 Android APK</a>{{end}}
+        </div>
+        {{if .HeroMeta}}<p class="hero-meta">{{.HeroMeta}}</p>{{end}}
+        {{end}}
+        <div class="hero-links">
+          {{if .HasNotes}}<a href="#notes">查看本次更新<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg></a>{{end}}
+          {{if .Platforms}}<a href="#checksum">核对 SHA-256 校验值<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg></a>{{end}}
+          {{if .WebsiteURL}}<a href="{{.WebsiteURL}}" target="_blank" rel="noopener noreferrer">访问官网<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
+          {{if .ReleasesURL}}<a href="{{.ReleasesURL}}" target="_blank" rel="noopener noreferrer">查看发布页<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
         </div>
       </div>
-      {{if .ReleasePageURL}}<a class="release-link" href="{{.ReleasePageURL}}" rel="noopener noreferrer">查看发布说明<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
+      <div class="stage-wrap">
+        <div class="stage">
+          <div class="app-badge">{{if .IconURL}}<img src="{{.IconURL}}" alt="{{.ProductName}} 图标" width="70" height="70">{{else}}<div class="monogram" aria-hidden="true">{{.Monogram}}</div>{{end}}</div>
+          <div class="menubar" aria-hidden="true">
+            <span class="mb-left"><span class="mb-mark">{{if .IconURL}}<img src="{{.IconURL}}" alt="" width="16" height="16">{{else}}<span class="mark-mono" aria-hidden="true">{{.Monogram}}</span>{{end}}</span>{{.ProductName}}</span>
+            <span class="mb-menu"><span>正式版</span><span>校验</span><span>历史</span></span>
+            <span class="mb-right">{{if .NavVersionChip}}<span class="mb-meter">{{.NavVersionChip}}</span>{{end}}<span>官方下载</span></span>
+          </div>
+          {{if .Platforms}}
+          <div class="summary" aria-label="最新正式版概览">
+            <div class="summary-head">
+              <div class="summary-title"><strong>最新正式版</strong><span>{{if .HeroPublishedHuman}}{{.HeroPublishedHuman}} 发布{{else}}当前版本{{end}}</span></div>
+              <span class="pc-ver">{{.SummaryVersion}}</span>
+            </div>
+            {{range .Platforms}}
+            <div class="summary-row">
+              <span class="summary-plat">{{.PlatformTitle}}</span>
+              <span class="summary-ver">v{{.Version}}</span>
+              {{if .SummarySize}}<span class="summary-size">{{.SummarySize}}</span>{{end}}
+              {{if .SummaryFile}}<span class="summary-file">{{.SummaryFile}}</span>{{end}}
+            </div>
+            {{end}}
+            <div class="summary-foot">
+              <span class="summary-status"><span class="dot" aria-hidden="true"></span>仅展示 stable 正式版</span>
+              <a href="#download">前往下载</a>
+            </div>
+          </div>
+          {{else}}
+          <div class="summary summary-empty">
+            <strong>{{.ProductName}}</strong>
+            <p>首个正式版发布后将在此显示版本与安装包信息。</p>
+          </div>
+          {{end}}
+        </div>
+        {{if .Platforms}}<p class="stage-caption">{{.ProductName}} 当前正式版发布信息，来自本分发平台的正式版清单。</p>{{end}}
+      </div>
     </div>
-    {{if .Notes}}<div class="notes"><h3>更新说明</h3><pre class="notes-body">{{.Notes}}</pre></div>{{end}}
-    {{if .IsAndroid}}
-    <div class="android-grid">
-      <div class="downloads">
-        {{range .Assets}}
-        <a class="btn" href="{{.URL}}" download="{{.Filename}}">
-          <span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg></span>
-          <span class="btn-text">
-            <span class="btn-title">{{.DownloadLbl}}</span>
-            <span class="btn-sub">{{.Filename}} · {{.SizeHuman}}</span>
-          </span>
-        </a>
+  </section>
+
+  {{if .Platforms}}
+  <section class="section" id="download" aria-labelledby="download-title">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 id="download-title">选择平台</h2>
+        <p>{{.DownloadIntro}}</p>
+      </div>
+      <div class="platform-grid">
+        {{range .Platforms}}
+        <article class="platform-card {{if .IsMac}}mac{{else if .IsAndroid}}android{{else}}other{{end}}" id="{{.Anchor}}" aria-labelledby="{{.Anchor}}-title">
+          <div class="pc-head">
+            <span class="pc-icon" aria-hidden="true">{{if .IsMac}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="11.5" rx="2.2"/><path d="M2 19.5h20"/></svg>{{else if .IsAndroid}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 10a4.5 4.5 0 0 1 9 0"/><path d="M8.2 6.6 6.8 5.2M15.8 6.6l1.4-1.4"/><rect x="7.5" y="10" width="9" height="8" rx="2"/><path d="M9 18v1.6M15 18v1.6"/><circle cx="10.3" cy="12.6" r=".5" fill="currentColor" stroke="none"/><circle cx="13.7" cy="12.6" r=".5" fill="currentColor" stroke="none"/></svg>{{else}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>{{end}}</span>
+            <div>
+              <h3 id="{{.Anchor}}-title">{{.PlatformTitle}}</h3>
+              <p>{{.Subtitle}}</p>
+            </div>
+            <span class="pc-ver">v{{.Version}}</span>
+          </div>
+          <div class="pc-assets">
+            {{range .Assets}}
+            <div class="pc-asset">
+              <div class="pc-file">
+                <p class="pc-name">{{.Filename}}</p>
+                <p class="pc-meta">{{.DisplayLabel}} · {{.SizeHuman}}</p>
+              </div>
+              <a class="pc-btn" href="{{.URL}}" download="{{.Filename}}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>
+                <span>{{.DownloadLbl}}</span>
+              </a>
+            </div>
+            {{end}}
+          </div>
+          <div class="pc-links">
+            {{if .Notes}}<a href="#notes">更新说明</a>{{end}}
+            {{if .ReleasePageURL}}<a href="{{.ReleasePageURL}}" target="_blank" rel="noopener noreferrer">查看发布说明<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
+            {{if .ChecksumShort}}<a href="#checksum">SHA-256 {{.ChecksumShort}}</a>{{end}}
+          </div>
+          {{if .IsAndroid}}
+          <div class="pc-qr">
+            {{if .QRDataURI}}<div class="pc-qr-box"><img src="{{.QRDataURI}}" width="{{.QRDisplaySize}}" height="{{.QRDisplaySize}}" alt="Android APK 下载二维码"></div>{{end}}
+            <div class="pc-qr-copy">
+              <strong>手机扫码下载 APK</strong>
+              <p>用手机相机对准二维码，即可打开当前正式版安装包的下载地址。</p>
+              {{if .QRURL}}<code>{{.QRURL}}</code>{{end}}
+            </div>
+          </div>
+          {{end}}
+        </article>
         {{end}}
       </div>
-      {{if .QRDataURI}}
-      <figure class="qr">
-        <img src="{{.QRDataURI}}" width="{{.QRDisplaySize}}" height="{{.QRDisplaySize}}" alt="Android APK 下载二维码">
-        <figcaption>手机扫码下载 APK</figcaption>
-      </figure>
-      {{end}}
     </div>
-    {{else}}
-    <div class="downloads">
-      {{range .Assets}}
-      <a class="btn" href="{{.URL}}" download="{{.Filename}}">
-        <span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg></span>
-        <span class="btn-text">
-          <span class="btn-title">{{.DownloadLbl}}</span>
-          <span class="btn-sub">{{.Filename}} · {{.SizeHuman}}</span>
-        </span>
-      </a>
-      {{end}}
+  </section>
+
+  {{if .HasNotes}}
+  <section class="section" id="notes" aria-labelledby="notes-title">
+    <div class="wrap notes-grid">
+      <aside class="notes-aside">
+        <h2 id="notes-title">更新说明</h2>
+        <p class="aside-meta"><span class="pc-ver">{{.NotesVersion}}</span>{{if .HeroPublishedHuman}}<span>{{.HeroPublishedHuman}}</span>{{end}}</p>
+        {{if .ReleasesURL}}<a class="aside-link" href="{{.ReleasesURL}}" target="_blank" rel="noopener noreferrer">查看完整发布说明<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>{{end}}
+      </aside>
+      <div class="notes-main">
+        {{range .Platforms}}{{if .Notes}}
+        <div class="note-block">
+          <h3>{{.PlatformTitle}} · 正式版 v{{.Version}}</h3>
+          <pre class="notes-body">{{.Notes}}</pre>
+        </div>
+        {{end}}{{end}}
+      </div>
     </div>
-    {{end}}
-    {{if .Assets}}
-    <details class="disclosure checksum">
-      <summary>
-        <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-        <span>SHA-256 校验值</span>
-        <span class="summary-hint">{{len .Assets}} 个文件</span>
-      </summary>
-      <div class="disclosure-body">
-        <ul class="checksum-list">
-          {{range .Assets}}<li><span class="checksum-file">{{.Filename}}</span><code class="checksum-hash">{{.SHA256}}</code></li>{{end}}
-        </ul>
-      </div>
-    </details>
-    {{end}}
-    {{if .History}}
-    <details class="disclosure history">
-      <summary>
-        <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-        <span>历史版本（{{.Channel}}）</span>
-        <span class="summary-hint">{{len .History}} 个版本</span>
-      </summary>
-      <div class="disclosure-body">
-        <ul class="history-list">
-          {{range .History}}
-          <li class="history-item">
-            <div class="history-head"><span class="ver">v{{.Version}}</span><span class="date">{{.PublishedHuman}}</span></div>
-            <div class="hist-links">{{range .Assets}}<a href="{{.URL}}">{{.Filename}}</a>{{end}}<a href="{{.ManifestURL}}">版本清单 JSON</a></div>
-          </li>
-          {{end}}
-        </ul>
-      </div>
-    </details>
-    {{end}}
   </section>
   {{end}}
-  {{if not .Platforms}}
-  <section class="card empty">
-    <div class="empty-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7z"/><path d="M3 8.5 12 14l9-5.5"/><path d="M12 14v7"/></svg>
+
+  <section class="section section-alt" id="checksum" aria-labelledby="checksum-title">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 id="checksum-title">校验与历史</h2>
+        <p>下载后可重新计算 SHA-256 并比对，确认安装包来自官方分发源。</p>
+      </div>
+      <div class="acc-panel">
+        <details class="acc checksum" open>
+          <summary>
+            <span>SHA-256 校验值</span>
+            <span class="acc-hint">{{.AssetCount}} 个文件</span>
+            <svg class="acc-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </summary>
+          <div class="acc-body">
+            {{range .Platforms}}{{ $p := . }}{{range .Assets}}
+            <div class="hash-row">
+              <div class="hash-file">{{$p.PlatformTitle}} · {{.Filename}} <span>· {{.SizeHuman}}</span></div>
+              <code class="hash-code">{{.SHA256}}</code>
+            </div>
+            {{end}}{{end}}
+          </div>
+        </details>
+        {{if .HasHistory}}
+        <details class="acc history" id="history">
+          <summary>
+            <span>历史版本（stable）</span>
+            <span class="acc-hint">{{.HistoryCount}} 个版本</span>
+            <svg class="acc-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </summary>
+          <div class="acc-body">
+            <div class="hist-grid">
+              {{range .Platforms}}{{if .History}}
+              <div class="hist-col">
+                <h3>{{.PlatformTitle}} · 正式版</h3>
+                {{range .History}}
+                <div class="hist-item">
+                  <div class="hist-top"><span class="hist-ver">v{{.Version}}</span><span class="hist-date">{{.PublishedHuman}}</span></div>
+                  <div class="hist-links">{{range .Assets}}<a href="{{.URL}}">{{.Filename}}</a>{{end}}<a href="{{.ManifestURL}}">版本清单 JSON</a></div>
+                </div>
+                {{end}}
+              </div>
+              {{end}}{{end}}
+            </div>
+          </div>
+        </details>
+        {{end}}
+      </div>
     </div>
-    <h2>暂无正式版本</h2>
-    <p>当前还没有可下载的正式版安装包，请稍后再来查看。</p>
+  </section>
+  {{else}}
+  <section class="section">
+    <div class="wrap">
+      <section class="card empty">
+        <div class="empty-icon">{{if .IconURL}}<img src="{{.IconURL}}" alt="{{.ProductName}} 图标" width="72" height="72">{{else}}<div class="monogram" aria-hidden="true">{{.Monogram}}</div>{{end}}</div>
+        <h2>暂无正式版本</h2>
+        <p>当前还没有可下载的正式版安装包，请稍后再来查看。</p>
+      </section>
+    </div>
   </section>
   {{end}}
-  <footer class="footer">
-    <span class="footer-brand">{{.ProductName}}{{if .FooterPlatforms}} · {{.FooterPlatforms}}{{end}}</span>
-    <span class="footer-generated">页面生成于 {{.GeneratedAt}}</span>
-  </footer>
 </main>
+
+<footer class="footer">
+  <div class="wrap footer-in">
+    <span class="footer-brand"><span class="f-mark">{{if .IconURL}}<img src="{{.IconURL}}" alt="" width="22" height="22">{{else}}<span class="mark-mono" aria-hidden="true">{{.Monogram}}</span>{{end}}</span>{{.ProductName}}{{if .FooterPlatforms}} · {{.FooterPlatforms}}{{end}}</span>
+    <span class="footer-generated">由 app-update-platform 静态生成 · 页面生成于 {{.GeneratedAt}}</span>
+    <a href="#top">回到顶部</a>
+  </div>
+</footer>
 </body>
 </html>
 `))
@@ -590,25 +841,64 @@ func Render(page Page) ([]byte, error) {
 	if name == "" {
 		name = page.Product
 	}
+	tagline := strings.TrimSpace(page.Tagline)
 	vp := viewPage{
 		Product:     page.Product,
 		ProductName: name,
 		Monogram:    monogram(name),
+		Tagline:     tagline,
+		IconURL:     safeIconURL(page.Product, page.IconURL),
+		WebsiteURL:  safeHTTPURL(page.WebsiteURL),
+		ReleasesURL: safeHTTPURL(page.ReleasesURL),
 		GeneratedAt: formatTime(page.GeneratedAt.UTC().Format(time.RFC3339)),
 	}
+	if len(page.Platforms) > 0 {
+		if tagline != "" {
+			vp.HeroLead = tagline
+			vp.HeroDesc = "官方安装包下载 · 发布包均提供 SHA-256 校验值，下载后可核对确认。"
+		} else {
+			vp.HeroLead = "官方安装包下载"
+			vp.HeroDesc = "发布包均提供 SHA-256 校验值，下载后可核对确认。"
+		}
+	} else {
+		if tagline != "" {
+			vp.HeroLead = tagline
+			vp.HeroDesc = "官方安装包下载 · 首个正式版发布后将在这里提供下载与校验信息。"
+		} else {
+			vp.HeroLead = "官方安装包下载"
+			vp.HeroDesc = "首个正式版发布后将在这里提供下载与校验信息。"
+		}
+	}
+
 	var platformTitles []string
+	var versionParts []string
+	versionSet := make(map[string]struct{})
+	var latestTime time.Time
+	var latestPublished string
 	for _, p := range page.Platforms {
 		title := platformTitle(p.Platform)
 		platformTitles = append(platformTitles, title)
+		versionParts = append(versionParts, title+" v"+p.Version)
+		versionSet[p.Version] = struct{}{}
+		if t, err := time.Parse(time.RFC3339, p.PublishedAt); err == nil {
+			if latestPublished == "" || t.After(latestTime) {
+				latestTime = t
+				latestPublished = formatTime(p.PublishedAt)
+			}
+		} else if latestPublished == "" && p.PublishedAt != "" {
+			latestPublished = formatTime(p.PublishedAt)
+		}
+
 		v := viewPlatform{
 			Platform:       p.Platform,
 			PlatformTitle:  title,
+			Anchor:         platformAnchor(p.Platform),
 			Channel:        p.Channel,
 			Version:        p.Version,
 			VersionCode:    p.VersionCode,
 			PublishedAt:    p.PublishedAt,
 			PublishedHuman: formatTime(p.PublishedAt),
-			Notes:          p.Notes,
+			Notes:          trimmedNotes(p.Notes),
 			ReleasePageURL: safeHTTPURL(p.ReleasePageURL),
 			IsMac:          p.Platform == manifest.PlatformMac,
 			IsAndroid:      p.Platform == manifest.PlatformAndroid,
@@ -616,6 +906,12 @@ func Render(page Page) ([]byte, error) {
 		}
 		for _, a := range p.Assets {
 			v.Assets = append(v.Assets, newViewAsset(p.Platform, a))
+		}
+		v.Subtitle = platformSubtitle(p.Platform, title, p.Assets, p.VersionCode)
+		if len(v.Assets) > 0 {
+			v.SummaryFile = v.Assets[0].Filename
+			v.SummarySize = v.Assets[0].SizeHuman
+			v.ChecksumShort = shortSHA(v.Assets[0].SHA256)
 		}
 		if p.Platform == manifest.PlatformAndroid && len(p.Assets) > 0 {
 			apk := p.APK
@@ -630,6 +926,7 @@ func Render(page Page) ([]byte, error) {
 					apk = &p.Assets[0]
 				}
 			}
+			v.QRURL = apk.URL
 			if apk.URL != "" {
 				uri, err := QRDataURI(apk.URL)
 				if err != nil {
@@ -650,11 +947,47 @@ func Render(page Page) ([]byte, error) {
 			}
 			v.History = append(v.History, vh)
 		}
+		if strings.TrimSpace(p.Notes) != "" {
+			vp.HasNotes = true
+		}
+		if len(p.History) > 0 {
+			vp.HasHistory = true
+			vp.HistoryCount += len(p.History)
+		}
+		vp.AssetCount += len(v.Assets)
+		if v.IsMac {
+			vp.HeroMac = true
+		}
+		if v.IsAndroid {
+			vp.HeroAndroid = true
+		}
 		vp.Platforms = append(vp.Platforms, v)
 	}
+
 	if len(vp.Platforms) > 0 {
-		vp.HeroVersion = vp.Platforms[0].Version
-		vp.HeroPublishedHuman = vp.Platforms[0].PublishedHuman
+		if len(vp.Platforms) == 1 {
+			vp.HeroVersionChip = "正式版 v" + vp.Platforms[0].Version
+			vp.NavVersionChip = "v" + vp.Platforms[0].Version
+			vp.SummaryVersion = "v" + vp.Platforms[0].Version
+			vp.NotesVersion = "v" + vp.Platforms[0].Version
+		} else {
+			joined := strings.Join(versionParts, " · ")
+			vp.HeroVersionChip = "正式版 · " + joined
+			vp.NavVersionChip = joined
+			if len(versionSet) == 1 {
+				vp.SummaryVersion = "v" + vp.Platforms[0].Version
+				vp.NotesVersion = "v" + vp.Platforms[0].Version
+			} else {
+				vp.SummaryVersion = "最新发布"
+				vp.NotesVersion = uniqueVersions(vp.Platforms)
+			}
+		}
+		vp.HeroPublishedHuman = latestPublished
+		if len(vp.Platforms[0].Assets) > 0 {
+			a := vp.Platforms[0].Assets[0]
+			vp.HeroMeta = a.DisplayLabel + " · " + a.SizeHuman
+		}
+		vp.DownloadIntro = "以下为当前正式版安装包，安装前可核对 SHA-256 校验值。"
 	}
 	vp.FooterPlatforms = strings.Join(platformTitles, " / ")
 
@@ -666,22 +999,114 @@ func Render(page Page) ([]byte, error) {
 }
 
 func newViewAsset(platform string, a manifest.Asset) viewAsset {
+	displayName := strings.TrimSpace(a.DisplayName)
+	displayLabel := displayName
+	if displayLabel == "" {
+		switch platform {
+		case manifest.PlatformMac:
+			displayLabel = archLabel(a.Arch)
+		case manifest.PlatformAndroid:
+			displayLabel = "Android APK"
+		default:
+			displayLabel = a.Arch
+		}
+	}
 	label := "下载"
 	switch platform {
 	case manifest.PlatformMac:
-		label = "下载 macOS · " + archLabel(a.Arch)
+		if displayName != "" {
+			label = "下载 " + displayName
+		} else {
+			label = "下载 macOS · " + archLabel(a.Arch)
+		}
 	case manifest.PlatformAndroid:
-		label = "下载 Android APK"
+		if displayName != "" {
+			label = "下载 " + displayName
+		} else {
+			label = "下载 Android APK"
+		}
+	default:
+		label = "下载 " + displayLabel
 	}
 	return viewAsset{
-		Arch:        a.Arch,
-		Filename:    a.Filename,
-		URL:         a.URL,
-		SHA256:      a.SHA256,
-		Size:        a.Size,
-		SizeHuman:   humanSize(a.Size),
-		DownloadLbl: label,
+		Arch:         a.Arch,
+		Filename:     a.Filename,
+		DisplayName:  displayName,
+		DisplayLabel: displayLabel,
+		URL:          a.URL,
+		SHA256:       a.SHA256,
+		Size:         a.Size,
+		SizeHuman:    humanSize(a.Size),
+		DownloadLbl:  label,
 	}
+}
+
+func platformSubtitle(platform, title string, assets []manifest.Asset, versionCode int64) string {
+	switch platform {
+	case manifest.PlatformMac:
+		labels := make([]string, 0, len(assets))
+		for _, a := range assets {
+			labels = append(labels, archLabel(a.Arch))
+		}
+		if len(labels) == 0 {
+			return "macOS 安装包"
+		}
+		return strings.Join(labels, " · ")
+	case manifest.PlatformAndroid:
+		if versionCode > 0 {
+			return fmt.Sprintf("通用 APK · versionCode %d", versionCode)
+		}
+		return "通用 APK"
+	default:
+		return title + " 安装包"
+	}
+}
+
+func trimmedNotes(notes string) string {
+	if strings.TrimSpace(notes) == "" {
+		return ""
+	}
+	return notes
+}
+
+func uniqueVersions(platforms []viewPlatform) string {
+	seen := make(map[string]struct{}, len(platforms))
+	var out []string
+	for _, p := range platforms {
+		if _, ok := seen[p.Version]; ok {
+			continue
+		}
+		seen[p.Version] = struct{}{}
+		out = append(out, "v"+p.Version)
+	}
+	return strings.Join(out, " / ")
+}
+
+func platformAnchor(platform string) string {
+	switch platform {
+	case manifest.PlatformMac:
+		return "macos"
+	case manifest.PlatformAndroid:
+		return "android"
+	default:
+		return "platform-" + platform
+	}
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8] + "…"
+	}
+	return sha
+}
+
+// safeIconURL returns raw only when it is a server-generated icon path for
+// product; otherwise it returns "" so the page falls back to the monogram.
+func safeIconURL(product, raw string) string {
+	if profile.ValidIconURL(product, raw) {
+		return raw
+	}
+	return ""
 }
 
 // QRDataURI encodes content as a QR code PNG and returns a data: URI that can

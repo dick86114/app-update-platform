@@ -375,3 +375,131 @@ func TestValidateRollbackFields(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayNameValidationAndCompat(t *testing.T) {
+	// Valid displayName passes validation and is trimmed.
+	req := validMacRequest()
+	req.Assets[0].DisplayName = "  macOS · Apple Silicon (arm64)  "
+	got, err := ValidatePublish(req, DefaultLimits())
+	if err != nil {
+		t.Fatalf("ValidatePublish: %v", err)
+	}
+	if got.Assets[0].DisplayName != "macOS · Apple Silicon (arm64)" {
+		t.Errorf("displayName = %q", got.Assets[0].DisplayName)
+	}
+
+	// Empty displayName stays empty.
+	req = validMacRequest()
+	got, err = ValidatePublish(req, DefaultLimits())
+	if err != nil || got.Assets[0].DisplayName != "" {
+		t.Errorf("empty displayName = %q, err=%v", got.Assets[0].DisplayName, err)
+	}
+
+	// 80-byte limit is inclusive.
+	req = validMacRequest()
+	req.Assets[0].DisplayName = strings.Repeat("x", 80)
+	if _, err := ValidatePublish(req, DefaultLimits()); err != nil {
+		t.Errorf("80-byte displayName rejected: %v", err)
+	}
+
+	rejects := map[string]string{
+		"too long": strings.Repeat("x", 81),
+		"newline":  "line1\nline2",
+		"carriage": "line1\rline2",
+		"tab":      "a\tb",
+		"control":  "a\x01b",
+		"del":      "a\x7fb",
+	}
+	for name, dn := range rejects {
+		req := validMacRequest()
+		req.Assets[0].DisplayName = dn
+		_, err := ValidatePublish(req, DefaultLimits())
+		ve, ok := err.(*ValidationError)
+		if !ok || ve.Code != "invalid_display_name" {
+			t.Errorf("%s: err = %v, want invalid_display_name", name, err)
+		}
+	}
+
+	// Existing manifests without displayName still parse.
+	oldJSON := `{
+  "schemaVersion": 1,
+  "product": "mytoken",
+  "platform": "mac",
+  "channel": "stable",
+  "version": "6.5.8",
+  "versionCode": 0,
+  "publishedAt": "2026-12-23T12:00:00Z",
+  "notes": "old manifest",
+  "mandatory": false,
+  "minSupportedVersion": null,
+  "releasePageURL": "",
+  "assets": [{"arch":"arm64","filename":"a.dmg","url":"https://x/a.dmg","sha256":"` + strings.Repeat("a", 64) + `","size":1}]
+}`
+	m, err := ParseManifest([]byte(oldJSON))
+	if err != nil {
+		t.Fatalf("old manifest without displayName rejected: %v", err)
+	}
+	if m.Assets[0].DisplayName != "" {
+		t.Errorf("unexpected displayName %q", m.Assets[0].DisplayName)
+	}
+
+	// displayName round-trips through Marshal/ParseManifest and stays omitted
+	// when empty.
+	m.Assets[0].DisplayName = "macOS · Apple Silicon (arm64)"
+	data, err := Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"displayName": "macOS · Apple Silicon (arm64)"`) {
+		t.Errorf("marshalled manifest missing displayName:\n%s", data)
+	}
+	parsed, err := ParseManifest(data)
+	if err != nil || parsed.Assets[0].DisplayName != "macOS · Apple Silicon (arm64)" {
+		t.Errorf("displayName round trip failed: %+v err=%v", parsed.Assets, err)
+	}
+	m.Assets[0].DisplayName = ""
+	data, _ = Marshal(m)
+	if strings.Contains(string(data), "displayName") {
+		t.Errorf("empty displayName should be omitted:\n%s", data)
+	}
+
+	// Bad displayName in a stored manifest is rejected.
+	m.Assets[0].DisplayName = strings.Repeat("x", 81)
+	if _, err := Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	bad, _ := Marshal(m)
+	if _, err := ParseManifest(bad); err == nil {
+		t.Error("ParseManifest accepted an invalid displayName")
+	}
+}
+
+func TestValidatePublicURL(t *testing.T) {
+	valid := []string{
+		"https://example.com/a",
+		"http://example.com",
+		"  https://example.com/x?y=1  ",
+	}
+	for _, raw := range valid {
+		if got, err := ValidatePublicURL(raw); err != nil || got != strings.TrimSpace(raw) {
+			t.Errorf("ValidatePublicURL(%q) = %q, %v", raw, got, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"   ",
+		"javascript:alert(1)",
+		"data:text/html,x",
+		"ftp://example.com",
+		"//example.com",
+		"/relative",
+		"https://user:pass@example.com",
+		"https://example.com/\x00",
+		"https://example.com/" + strings.Repeat("a", 2050),
+	}
+	for _, raw := range invalid {
+		if _, err := ValidatePublicURL(raw); err == nil {
+			t.Errorf("ValidatePublicURL(%q) succeeded, want error", raw)
+		}
+	}
+}
