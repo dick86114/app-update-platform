@@ -1,0 +1,263 @@
+# Build and publish the dist-publisher image to Docker Hub on version tags or
+# manual dispatch.
+#
+# Image name: <DOCKERHUB_USERNAME>/app-update-platform
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   DOCKERHUB_USERNAME — Docker Hub username (also the image namespace)
+#   DOCKERHUB_TOKEN    — Docker Hub Access Token with Read & Write permission
+#
+# Each architecture is built on its native runner and pushed by digest; the
+# merge job creates the multi-architecture manifest list tagged with the
+# version and, for stable versions only, "latest".
+name: Docker publish
+run-name: Docker publish ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (e.g. 0.1.0; a leading "v" is stripped; prerelease versions containing "-" do not update latest)'
+        required: true
+        type: string
+
+# Only repository contents need to be read; Docker Hub credentials come from
+# secrets and the workflow never pushes with GITHUB_TOKEN.
+permissions:
+  contents: read
+
+# Serialize publishes; never cancel an in-flight multi-arch build.
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Go test gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race)
+        run: go test -race -count=1 ./...
+
+  prepare:
+    name: Validate version and image tags
+    runs-on: ubuntu-latest
+    # Only non-secret values are exported. The image name embeds
+    # DOCKERHUB_USERNAME, so build/merge construct it in job-level env instead
+    # of passing it through job outputs (GitHub skips outputs containing
+    # secrets).
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      latest: ${{ steps.meta.outputs.latest }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Check secrets and compute version/tags
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          # Empty on tag pushes; set by the workflow_dispatch input.
+          VERSION_INPUT: ${{ github.event.inputs.version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          missing=0
+          if [ -z "${DOCKERHUB_USERNAME}" ]; then
+            echo "::error::Repository secret DOCKERHUB_USERNAME is not configured (Docker Hub username). Add it under Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ -z "${DOCKERHUB_TOKEN}" ]; then
+            echo "::error::Repository secret DOCKERHUB_TOKEN is not configured (Docker Hub Access Token with Read & Write permission). Add it under Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ "${missing}" -ne 0 ]; then
+            exit 1
+          fi
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            version="${VERSION_INPUT#v}"
+          else
+            version="${REF_NAME#v}"
+          fi
+
+          # Accept only X.Y.Z or X.Y.Z-<prerelease>; never splice arbitrary
+          # input into an image tag.
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '${version}': expected X.Y.Z or X.Y.Z-prerelease (for example 0.1.0 or 1.2.3-rc.1)."
+            exit 1
+          fi
+
+          # Prerelease versions (containing "-") push only the version tag and
+          # never move "latest".
+          latest=true
+          prerelease=false
+          if [[ "${version}" == *-* ]]; then
+            latest=false
+            prerelease=true
+          fi
+
+          {
+            echo "version=${version}"
+            echo "latest=${latest}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.platform }} image
+    needs: [prepare, test]
+    # The image name embeds the DOCKERHUB_USERNAME secret, so it is built in
+    # job-level env here (never via job outputs).
+    env:
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/app-update-platform
+    strategy:
+      # Do not cancel the other architecture when one fails; merge is skipped
+      # by needs when either build fails.
+      fail-fast: false
+      # Public repository: both architectures use native GitHub-hosted runners
+      # (ubuntu-24.04-arm is free for public repositories). For a private
+      # repository, run arm64 on ubuntu-latest with docker/setup-qemu-action.
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.platform }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          # Push a single-architecture image by digest (no tag); merge creates
+          # the final multi-arch tags.
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Record image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Build for ${ARCH} did not produce a valid digest: '${DIGEST}'"
+            exit 1
+          fi
+          printf '%s\n' "${DIGEST}" > "digest-${ARCH}.txt"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digest-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Merge multi-arch manifest
+    needs: [prepare, build, test]
+    runs-on: ubuntu-latest
+    # Same as build: the image name embeds the DOCKERHUB_USERNAME secret.
+    env:
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/app-update-platform
+    steps:
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create multi-arch manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: |
+          set -euo pipefail
+
+          amd64_digest="$(tr -d '[:space:]' < digests/digest-amd64.txt)"
+          arm64_digest="$(tr -d '[:space:]' < digests/digest-arm64.txt)"
+
+          for digest in "${amd64_digest}" "${arm64_digest}"; do
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid digest: '${digest}'"
+              exit 1
+            fi
+          done
+
+          args=(-t "${IMAGE_NAME}:${VERSION}")
+          if [ "${LATEST}" = "true" ]; then
+            args+=(-t "${IMAGE_NAME}:latest")
+          fi
+
+          docker buildx imagetools create \
+            "${args[@]}" \
+            "${IMAGE_NAME}@${amd64_digest}" \
+            "${IMAGE_NAME}@${arm64_digest}"
+
+      - name: Verify published manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: |
+          set -euo pipefail
+          inspect_out="$(docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}")"
+          printf '%s\n' "${inspect_out}"
+          for platform in linux/amd64 linux/arm64; do
+            if ! grep -q "${platform}" <<< "${inspect_out}"; then
+              echo "::error::Published manifest ${IMAGE_NAME}:${VERSION} is missing platform ${platform}"
+              exit 1
+            fi
+          done
+          if [ "${LATEST}" = "true" ]; then
+            docker buildx imagetools inspect "${IMAGE_NAME}:latest"
+          fi

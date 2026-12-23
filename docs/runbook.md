@@ -54,7 +54,9 @@ DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-bui
   `DIST_LISTEN_ADDR=0.0.0.0:8081` and `DIST_DATA_DIR=/srv/app-dist` inside the
   container; the host port is published on `127.0.0.1:${DIST_HOST_PORT:-8081}`
   only. Optional overrides: `DIST_HOST_DATA_DIR`, `DIST_HOST_PORT`,
-  `DIST_IMAGE_TAG`, `DIST_IMAGE_VERSION` (shell env or `deploy/.env`).
+  `DIST_IMAGE_REPO`, `DIST_IMAGE_TAG`, `DIST_IMAGE_VERSION` (shell env or
+  `deploy/.env`). `DIST_IMAGE_REPO` defaults to the local-build placeholder
+  `app-update-platform/dist-publisher`; `DIST_IMAGE_TAG` defaults to `latest`.
 - After editing `deploy/dist-publisher.env`, recreate the container:
   `docker compose -f deploy/docker-compose.yml up -d --force-recreate`
   (`restart` does not reload `env_file`).
@@ -63,6 +65,43 @@ DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-bui
   `DIST_SERVE_STATIC=true` in the env file and reverse-proxy the whole
   `download.<main-domain>` host to the container (see `deploy/README.md`
   section 4.1.4).
+
+## Docker Hub publish & pull
+
+`.github/workflows/docker-publish.yml` publishes a multi-arch image
+(`linux/amd64` + `linux/arm64`) to Docker Hub on `v*` tag pushes or manual
+`workflow_dispatch` (input `version`). Image name:
+`<DOCKERHUB_USERNAME>/app-update-platform:<version>` (+ `latest` for stable
+versions only; prerelease `X.Y.Z-*` never updates `latest`).
+
+- Required GitHub repository secrets (Settings → Secrets and variables →
+  Actions): `DOCKERHUB_USERNAME` (Docker Hub username) and `DOCKERHUB_TOKEN`
+  (Docker Hub Access Token with **Read & Write** permission). The `prepare`
+  job fails with a clear `::error::` annotation if either is missing; no
+  username or token is hardcoded in the repository.
+- Publish:
+  ```bash
+  git tag v0.1.0 && git push origin v0.1.0    # version = tag minus leading v
+  ```
+  or GitHub → Actions → **Docker publish** → **Run workflow** → `version`
+  (e.g. `0.1.0` or `1.2.3-rc.1`; a leading `v` is stripped).
+- The `test` job (`go vet ./...` + `go test -race -count=1 ./...`) gates the
+  build; each architecture is pushed by digest and merged into a multi-arch
+  manifest, then verified with `docker buildx imagetools inspect`.
+- Pull and deploy on the ECS (compose keeps local `--build` too):
+
+  ```bash
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+    docker compose -f deploy/docker-compose.yml pull
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+    docker compose -f deploy/docker-compose.yml up -d --no-build
+  ```
+
+  `DIST_IMAGE_REPO` defaults to the placeholder
+  `app-update-platform/dist-publisher` (local build only); always set it to
+  `<DOCKERHUB_USERNAME>/app-update-platform` when pulling from Docker Hub, and
+  pin `DIST_IMAGE_TAG` to an explicit version. Full details:
+  [`deploy/README.md` section 4.2](../deploy/README.md#42-docker-hub-image-publishing-and-pull-based-deployment).
 
 ## Publish
 
@@ -136,7 +175,9 @@ docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env
   dist-publisher`; keep `/srv/app-dist` for inspection. Docker Compose:
   `docker compose -f deploy/docker-compose.yml down` keeps `/srv/app-dist` and
   `deploy/dist-publisher.env`; roll back by starting a previous image tag
-  (`DIST_IMAGE_TAG=... up -d --no-build` or rebuild from an older commit).
+  (`DIST_IMAGE_TAG=... up -d --no-build`, pulling a previous published tag
+  with `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/app-update-platform` first, or
+  rebuild from an older commit).
 - See [`deploy/README.md`](../deploy/README.md) for exact commands.
 
 ## Related documents

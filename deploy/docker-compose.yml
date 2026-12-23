@@ -9,8 +9,19 @@
 # Optional host-side overrides (shell environment or deploy/.env):
 #   DIST_HOST_DATA_DIR  host directory mounted at /srv/app-dist (default: /srv/app-dist)
 #   DIST_HOST_PORT      host loopback port forwarded to container 8081 (default: 8081)
-#   DIST_IMAGE_TAG      image tag (default: latest)
+#   DIST_IMAGE_REPO     image repository (default: app-update-platform/dist-publisher,
+#                       a local-build placeholder; for Docker Hub use
+#                       <DOCKERHUB_USERNAME>/app-update-platform)
+#   DIST_IMAGE_TAG      image tag (default: latest; e.g. 0.1.0 or 1.2.3-rc.1)
 #   DIST_IMAGE_VERSION  build-arg VERSION baked into the binary / OCI label (default: dev)
+#
+# Deploy a published Docker Hub image instead of building locally (see
+# deploy/README.md section 4.2):
+#   DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+#     docker compose -f deploy/docker-compose.yml pull
+#   DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+#     docker compose -f deploy/docker-compose.yml up -d --no-build
+# The build: block below is kept for the local `up -d --build` workflow.
 #
 # OpenResty integration (see deploy/README.md section 4.1.4):
 #   1) Recommended: OpenResty serves /manifests/, /files/ and /p/ as static
@@ -29,7 +40,7 @@ services:
       dockerfile: Dockerfile
       args:
         VERSION: ${DIST_IMAGE_VERSION:-dev}
-    image: app-update-platform/dist-publisher:${DIST_IMAGE_TAG:-latest}
+    image: ${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}
     container_name: dist-publisher
     restart: unless-stopped
     env_file:
