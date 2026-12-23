@@ -1,0 +1,13 @@
+# The image only needs the Go server sources under server/.
+# Whitelist that directory and keep everything else (git metadata, deploy
+# env files, local data, docs, CI, caches) out of the build context.
+*
+!server
+!server/**
+
+# Build outputs and test artifacts inside server/
+server/dist-publisher
+server/**/*_test.go
+server/**/*.test
+server/**/*.out
+server/**/.DS_Store

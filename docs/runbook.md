@@ -26,6 +26,44 @@ go run ./cmd/dist-publisher
 
 On macOS use `shasum -a 256` instead of `sha256sum`.
 
+## Docker Compose (deployment)
+
+Full details:
+[`deploy/README.md` section 4.1](../deploy/README.md#41-docker-compose-deployment-alternative-to-sections-34).
+
+```bash
+# one-time
+sudo install -d -m 755 -o 10001 -g 10001 /srv/app-dist   # container runs as UID/GID 10001
+install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
+# edit deploy/dist-publisher.env: DIST_BASE_URL, DIST_TOKENS, DIST_PRODUCT_NAMES
+
+# build / start / update (rebuilds image; host /srv/app-dist is preserved)
+DIST_IMAGE_VERSION="$(git describe --tags --always --dirty)" \
+  docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml ps            # Up ... (healthy)
+docker compose -f deploy/docker-compose.yml logs --tail=100 dist-publisher
+
+# stop / remove container (keeps host data directory and env file)
+docker compose -f deploy/docker-compose.yml down
+
+# roll back to an image tag built earlier
+DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-build
+```
+
+- Compose loads `deploy/dist-publisher.env` (600, gitignored) and overrides
+  `DIST_LISTEN_ADDR=0.0.0.0:8081` and `DIST_DATA_DIR=/srv/app-dist` inside the
+  container; the host port is published on `127.0.0.1:${DIST_HOST_PORT:-8081}`
+  only. Optional overrides: `DIST_HOST_DATA_DIR`, `DIST_HOST_PORT`,
+  `DIST_IMAGE_TAG`, `DIST_IMAGE_VERSION` (shell env or `deploy/.env`).
+- After editing `deploy/dist-publisher.env`, recreate the container:
+  `docker compose -f deploy/docker-compose.yml up -d --force-recreate`
+  (`restart` does not reload `env_file`).
+- OpenResty: keep `deploy/openresty/app-dist.conf` (static alias from
+  `/srv/app-dist` + `/api/` proxy to `127.0.0.1:8081`), or set
+  `DIST_SERVE_STATIC=true` in the env file and reverse-proxy the whole
+  `download.<main-domain>` host to the container (see `deploy/README.md`
+  section 4.1.4).
+
 ## Publish
 
 ```bash
@@ -71,13 +109,20 @@ This atomically points `latest.json` at the existing
 curl -fsS http://127.0.0.1:8081/api/v1/health       # on the ECS host
 sudo journalctl -u dist-publisher -n 100 --no-pager  # logs contain no tokens
 sudo systemctl restart dist-publisher                # after env changes
+
+# Docker Compose
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs -n 100 dist-publisher
+docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env changes
 ```
 
 ## Token rotation
 
 1. Generate new token + hash: `printf '%s' "$NEW_TOKEN" | sha256sum`.
 2. Update `DIST_TOKENS` in `/etc/app-dist/dist-publisher.env` (mode 600).
+   Docker Compose: `deploy/dist-publisher.env`.
 3. `sudo systemctl restart dist-publisher`.
+   Docker Compose: `docker compose -f deploy/docker-compose.yml up -d --force-recreate`.
 4. Update the GitHub Actions secret (`DIST_PUBLISH_TOKEN`).
 5. Confirm publish works and the old token gets `401`.
 
@@ -88,7 +133,10 @@ sudo systemctl restart dist-publisher                # after env changes
   root-only.
 - Deployment rollback: remove `app-dist.conf` from the OpenResty include dir,
   `openresty -t && openresty -s reload`, then `systemctl disable --now
-  dist-publisher`; keep `/srv/app-dist` for inspection.
+  dist-publisher`; keep `/srv/app-dist` for inspection. Docker Compose:
+  `docker compose -f deploy/docker-compose.yml down` keeps `/srv/app-dist` and
+  `deploy/dist-publisher.env`; roll back by starting a previous image tag
+  (`DIST_IMAGE_TAG=... up -d --no-build` or rebuild from an older commit).
 - See [`deploy/README.md`](../deploy/README.md) for exact commands.
 
 ## Related documents

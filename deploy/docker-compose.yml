@@ -1,0 +1,73 @@
+# Docker Compose deployment for dist-publisher (app-update-platform).
+#
+# One-time setup (see deploy/README.md section 4.1):
+#   sudo install -d -m 755 -o 10001 -g 10001 /srv/app-dist
+#   install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
+#   # edit deploy/dist-publisher.env: DIST_BASE_URL, DIST_TOKENS, ...
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Optional host-side overrides (shell environment or deploy/.env):
+#   DIST_HOST_DATA_DIR  host directory mounted at /srv/app-dist (default: /srv/app-dist)
+#   DIST_HOST_PORT      host loopback port forwarded to container 8081 (default: 8081)
+#   DIST_IMAGE_TAG      image tag (default: latest)
+#   DIST_IMAGE_VERSION  build-arg VERSION baked into the binary / OCI label (default: dev)
+#
+# OpenResty integration (see deploy/README.md section 4.1.4):
+#   1) Recommended: OpenResty serves /manifests/, /files/ and /p/ as static
+#      aliases from /srv/app-dist and proxies /api/ to 127.0.0.1:8081. Keep
+#      DIST_SERVE_STATIC=false (or unset) in deploy/dist-publisher.env.
+#   2) If OpenResty runs in a container or cannot read /srv/app-dist, set
+#      DIST_SERVE_STATIC=true in deploy/dist-publisher.env and reverse-proxy
+#      the whole download.<main-domain> host (/) to this container.
+#      dist-publisher then serves the read paths itself (GET/HEAD only,
+#      Range requests and cache headers included); /api/ remains POST-only.
+
+services:
+  dist-publisher:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${DIST_IMAGE_VERSION:-dev}
+    image: app-update-platform/dist-publisher:${DIST_IMAGE_TAG:-latest}
+    container_name: dist-publisher
+    restart: unless-stopped
+    env_file:
+      - ./dist-publisher.env
+    environment:
+      # Container listens on all interfaces; the host side is loopback-only
+      # (see ports below). environment: takes precedence over env_file, so the
+      # DIST_LISTEN_ADDR=127.0.0.1:8081 line in dist-publisher.env is
+      # intentionally overridden here (it stays correct for systemd).
+      DIST_LISTEN_ADDR: 0.0.0.0:8081
+      # Container-side mount point of the data volume below.
+      DIST_DATA_DIR: /srv/app-dist
+      # For OpenResty option 2, set DIST_SERVE_STATIC=true in
+      # deploy/dist-publisher.env (env_file) — deliberately not hardcoded here.
+    ports:
+      # Loopback-only publish; OpenResty on the host proxies to this port.
+      - "127.0.0.1:${DIST_HOST_PORT:-8081}:8081"
+    volumes:
+      - "${DIST_HOST_DATA_DIR:-/srv/app-dist}:/srv/app-dist"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The root filesystem is read-only. Uploads and atomic writes go to the
+    # writable /srv/app-dist volume, not /tmp; this tmpfs is a small safety
+    # net for anything that expects a writable temp directory.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/api/v1/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    stop_grace_period: 30s
