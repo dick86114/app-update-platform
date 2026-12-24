@@ -292,7 +292,32 @@ curl -fsS -b "$JAR" -X DELETE "$BASE/api/v1/admin/products/mytoken/releases/mac/
 #   (version delete route: /releases/{platform}/{version}; latest versions -> 409 version_is_latest)
 curl -fsS -b "$JAR" -H 'Content-Type: application/json' -d '{"dryRun":true}' \
   "$BASE/api/v1/admin/products/mytoken/sweep"
+# Usage analytics (days 1-365, default 30): totals, daily, versions, adoption,
+# retention, funnel, downloads/checks, telemetry summary (aggregates only)
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/products/mytoken/analytics?days=30"
+# Simulate an anonymous heartbeat (public, JSON <= 4 KiB, 120/min/IP -> 429)
+curl -fsS -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' \
+  -d '{"schemaVersion":1,"product":"mytoken","platform":"mac","installId":"11111111-1111-4111-8111-111111111111","appVersion":"6.6.0","versionCode":0,"arch":"arm64","osVersion":"26.1","locale":"zh-CN"}' \
+  "$BASE/api/v1/telemetry"   # 204
 ```
+
+Analytics data lives under `/srv/app-dist/analytics/` (mode 0700, files 0600):
+
+- `installs/<product>.json` — hashed install records (`installKey =
+  sha256(installId)[:32]`); records whose `lastSeen` is older than **365 days**
+  are pruned at startup and on every heartbeat upsert.
+- `daily/<product>/<YYYY-MM-DD>.json` — UTC+8 daily aggregates (active map,
+  update events, download/check counters); files older than the **400-day**
+  retention window (including today) are removed at startup.
+
+No plaintext IP, `User-Agent` or `installId` is written to these files; logs
+for `/api/v1/telemetry`, `/files/` and `/manifests/` omit the remote address.
+Server-side download and update-check counters are recorded **only when
+`DIST_SERVE_STATIC=true`** (Go serves `/files/` and `/manifests/`); with the
+default `false` (OpenResty serves static paths directly) those two rankings
+stay empty and no OpenResty log-based counter is configured. Heartbeat-driven
+metrics work in both modes. Analytics write failures only log and never affect
+downloads, update checks, publish or cleanup.
 
 Automatic cleanup runs once at startup and after every publish for products
 with `autoCleanup=true`; versions outside the policy (newest `keepVersions`,
@@ -338,11 +363,18 @@ For env-managed products (`DIST_TOKENS`), the API returns
 
 - Back up `/srv/app-dist/manifests`, `/srv/app-dist/profiles`,
   `/srv/app-dist/products` (registry token hashes, mode 600),
-  `/srv/app-dist/settings` (retention policies) and `/srv/app-dist/public`
-  daily (profiles hold product names/taglines/links and icon references;
-  uploaded icons live under `public/p/<product>/assets/`),
+  `/srv/app-dist/settings` (retention policies), `/srv/app-dist/analytics`
+  (anonymous usage aggregates/hashed installs; 365/400-day self-pruning) and
+  `/srv/app-dist/public` daily (profiles hold product names/taglines/links and
+  icon references; uploaded icons live under `public/p/<product>/assets/`),
   `/srv/app-dist/files` periodically, and `/etc/app-dist/dist-publisher.env`
   root-only.
+- **Analytics note**: `analytics/installs/` keeps install records for 365 days
+  and `analytics/daily/` keeps UTC+8 daily files for 400 days; both are
+  recreated automatically if missing. Download/update-check counters require
+  `DIST_SERVE_STATIC=true`; when `false` only heartbeat-based metrics are
+  populated. Backup failures or restoring `analytics/` never break publishing,
+  downloads or update checks.
 - **Retention warning**: automatic cleanup (default on: keep newest 5 versions
   plus any channel's latest; optional `keepDays`) deletes older version
   manifests and installers from `/srv/app-dist/manifests` and

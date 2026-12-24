@@ -35,6 +35,9 @@ Data directory layout:
   profiles/    profiles/<product>.json (public product profile)
   products/    products/<product>.json (registry-managed product + token hash, 0600)
   settings/    settings/<product>.json (retention policy)
+  analytics/   anonymous usage analytics (0700; no plaintext IP/UA/installId)
+    installs/    installs/<product>.json (hashed install records, 365-day retention)
+    daily/       daily/<product>/<YYYY-MM-DD>.json (UTC+8 daily aggregates, 400-day retention)
   public/p/    public/p/<product>/index.html + assets/icon-*
   tmp/         streamed upload staging (0700)
 ```
@@ -58,8 +61,12 @@ request (`X-Forwarded-Proto` / TLS / `Host`); production should set
 | Product profile (on disk) | `<DataDir>/profiles/<product>.json` |
 | Product registry (on disk) | `<DataDir>/products/<product>.json` (0600; token SHA-256 only) |
 | Retention policy (on disk) | `<DataDir>/settings/<product>.json` |
+| Analytics install records (on disk) | `<DataDir>/analytics/installs/<product>.json` (0600) |
+| Analytics daily aggregates (on disk) | `<DataDir>/analytics/daily/<product>/<YYYY-MM-DD>.json` (0600, UTC+8 day) |
 | Publish API | `POST /api/v1/publish` |
 | Rollback API | `POST /api/v1/rollback` |
+| Anonymous usage telemetry | `POST /api/v1/telemetry` (public, JSON, ≤ 4 KiB) |
+| Usage analytics API | `GET /api/v1/admin/products/{product}/analytics?days=30` |
 | Health check | `GET /api/v1/health` |
 | Management SPA | `GET /admin/` (files from `DIST_ADMIN_STATIC_DIR`) |
 | Management API | `/api/v1/admin/*` (see section 5) |
@@ -705,6 +712,152 @@ after a corrupt manifest). Returns:
   `latest.json`, `manifests/` and staged uploads in `tmp/` are not removed by
   this endpoint.
 
+### 5.13 Usage analytics
+
+`GET /api/v1/admin/products/{product}/analytics?days=30` — management
+authentication (session cookie or admin Bearer token), `Cache-Control:
+no-store`. `days` must be an integer 1–365 (default 30; invalid → `400
+invalid_days`). Unknown product → `404 product_not_found`; malformed product
+ID → `400 invalid_product`.
+
+Response (top-level fields are stable; missing values are `0` / `null` / empty
+arrays and maps, and no analytics data at all still returns the complete
+zero-value structure with `telemetry.lastHeartbeatAt = null`):
+
+```json
+{
+  "product": "mytoken",
+  "generatedAt": "2026-06-15T04:00:00Z",
+  "days": 30,
+  "latestVersions": {"mac": "6.6.0", "android": "7.0.0"},
+  "sampleNote": "活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数",
+  "totals": {
+    "activeInstalls": {"1d": 5, "7d": 5, "30d": 5},
+    "stickinessDauMau": 1.0,
+    "knownInstalls": 6,
+    "newInstalls": 4,
+    "returningInstalls": 1,
+    "inactiveInstalls30d": 1,
+    "updates": 3,
+    "downloads": 2,
+    "checks": 4,
+    "updatesPerActive": 0.6
+  },
+  "daily": [{"date": "2026-06-15", "active": 5, "byPlatform": {"mac": 4, "android": 1},
+             "newInstalls": 0, "updates": 0, "downloads": 1, "checks": 4}],
+  "platforms": [{"platform": "mac", "activeInstalls": 4, "share": 0.8}],
+  "segments": {
+    "archs": [{"platform": "mac", "arch": "arm64", "installs": 3, "share": 0.75}],
+    "osVersions": [{"platform": "mac", "osVersion": "26.1", "installs": 4, "share": 1}],
+    "locales": [{"locale": "zh-CN", "installs": 3, "share": 0.6}]
+  },
+  "versionDistribution": [{"version": "6.6.0", "platform": "mac", "installs": 3,
+                           "share": 0.75, "isLatest": true, "outdated": false}],
+  "adoption": [{"version": "6.6.0", "platform": "mac",
+                "publishedAt": "2026-06-05T02:00:00Z", "daysSinceRelease": 10,
+                "installs": 3, "shareOfActive": 0.75, "share24h": 1, "share7d": 1,
+                "dailyInstalls": [{"date": "2026-06-05", "installs": 3, "share": 1}]}],
+  "stale": [{"version": "6.5.8", "platform": "mac", "installs": 1, "share": 0.25,
+             "versionsBehind": 1, "releasedAt": "2026-05-10T02:00:00Z",
+             "daysSinceRelease": 36}],
+  "updateEvents": [{"from": "6.5.8", "to": "6.6.0", "platform": "mac", "count": 2}],
+  "updateFrequency": [{"date": "2026-06-15", "updates": 0, "updatesPerActive": 0}],
+  "releaseAdoption": {"p50Hours": 2, "p75Hours": 26, "p90Hours": 26},
+  "updateFunnel": {"checks": 4, "downloads": 2, "updatedDevices": 3,
+                   "firstLaunchNewVersion": 1},
+  "retention": {
+    "cohorts": [{"cohortDate": "2026-06-01", "newInstalls": 1,
+                 "d1": {"eligible": 1, "retained": 1, "rate": 1},
+                 "d7": {"eligible": 1, "retained": 1, "rate": 1},
+                 "d14": {"eligible": 1, "retained": 1, "rate": 1},
+                 "d30": {"eligible": 0, "retained": 0, "rate": 0}}],
+    "d1Rate": 0.75, "d7Rate": 0.66, "d14Rate": 0.5, "d30Rate": 0
+  },
+  "downloads": [{"version": "6.6.0", "platform": "mac",
+                 "filename": "MyToken-6.6.0-arm64.dmg", "count": 2,
+                 "web": 1, "app": 1, "lastDownloadedAt": "2026-06-15T02:00:00Z"}],
+  "checks": [{"version": "6.6.0", "platform": "mac", "count": 1}],
+  "telemetry": {"installsKnown": 6, "lastHeartbeatAt": "2026-06-15T04:00:00Z"}
+}
+```
+
+Definitions (all day boundaries are **UTC+8**; the query window is the last
+`days` calendar days including today, ordered ascending in `daily` and
+`updateFrequency`):
+
+- `latestVersions`: each platform's **stable** channel `latest.json` version.
+  Version lists (`adoption`, `stale.versionsBehind`, release times) come from
+  the stable channel's `versions/` manifests using the existing semver
+  comparison.
+- `totals.activeInstalls`: `1d` = today, `7d` / `30d` = union of active
+  install keys over the last 7 / 30 calendar days ending today (independent of
+  `days`); `stickinessDauMau = 1d / 30d` (0 when 30d is 0).
+  `newInstalls` = devices whose `firstSeen` falls in the query window;
+  `returningInstalls` = window-active devices whose `firstSeen` is before the
+  window start; `inactiveInstalls30d` = known installs with `lastSeen` older
+  than 30×24h (approximation); `updatesPerActive = updates / window-active`.
+- `daily`: one entry per day in the window. `active` is distinct active
+  install keys; `byPlatform` always carries `mac` and `android` (other observed
+  platforms are added); `newInstalls`, `updates`, `downloads`, `checks` are
+  day totals.
+- `platforms` / `versionDistribution` / `segments`: window-active devices
+  grouped by their current install record. `share` is over total window-active
+  for `platforms` and `locales`, and over that platform's window-active count
+  for `archs`, `osVersions`, `versionDistribution` and `stale`.
+  `versionDistribution.isLatest` / `outdated` compare with `latestVersions`.
+  Empty `osVersion`/`locale` values are omitted from segments.
+- `adoption`: one entry per stable version manifest and platform, ordered
+  platform (mac, android, others) then semver descending. `daysSinceRelease`
+  is the UTC+8 calendar-day difference from `publishedAt` to today;
+  `dailyInstalls` spans the publish day (clamped to the 400-day retention
+  bound) through today with each day's active devices on that version and
+  share of that platform's active devices; `installs` / `shareOfActive` are
+  the latest day's (today) count and platform share; `share24h` / `share7d`
+  are the D+1 / D+7 day snapshot shares (0 when that day has not occurred or
+  has no data).
+- `stale`: window-active devices whose `lastVersion` is below the platform's
+  `latestVersions`; `versionsBehind` counts stable versions strictly newer
+  than the device version up to and including latest (minimum 1);
+  `releasedAt` is the device version's manifest `publishedAt` (empty if the
+  manifest is no longer retained).
+- `updateEvents`: window update events aggregated by `(from, to, platform)`,
+  count descending. `updateFrequency`: per-day update count and updates per
+  active device that day.
+- `releaseAdoption`: percentiles (nearest-rank) of `event.at −
+  targetVersion.publishedAt` in hours over window update events whose target
+  version has a manifest; `null` when no event matches.
+- `updateFunnel`: `checks` / `downloads` are server-side request counts in the
+  window; `updatedDevices` is the number of distinct install keys with a
+  version-migration event in the window; `firstLaunchNewVersion` counts new
+  installs in the window whose `firstVersion` equals the platform's latest
+  version. These have different denominators and must not be divided directly.
+- `retention`: cohorts are `firstSeen` UTC+8 dates within the window that have
+  new installs. For D1/D7/D14/D30, `eligible` is the cohort size when today ≥
+  cohort date + N days (otherwise 0); `retained` is the number of cohort
+  devices active on that exact cohort+N day; `rate = retained / eligible` (0
+  when eligible is 0). Aggregate `d*Rate` are summed retained / summed
+  eligible across cohorts. (`d14` / `d14Rate` are additive fields alongside
+  the D1/D7/D30 contract.)
+- `downloads`: window download counts aggregated by `(version, platform,
+  filename)` with `web` (same-origin `Referer`) vs `app` (missing or
+  cross-origin `Referer`) split and the latest counted download timestamp.
+  `checks`: window update-check counts by `(version, platform)` (`unknown` for
+  non-matching `User-Agent`).
+- `telemetry`: `installsKnown` = retained install records (365 days);
+  `lastHeartbeatAt` = latest `lastSeen` or `null`.
+
+**Privacy and data retention**: telemetry is anonymous and aggregate-only. The
+server stores `installKey = hex(sha256(installId))[:32]`; plaintext `installId`,
+IP addresses and `User-Agent` values are never written to disk. Client IPs and
+UA-derived fingerprints exist only in memory (rate-limit window 1 minute;
+download/check dedupe TTL 10 minutes, stored as SHA-256 hashes). Install
+records expire when `lastSeen` is older than 365 days (pruned at startup and
+on heartbeat upsert); daily aggregates older than the 400-day retention window
+(UTC+8, including today) are removed at startup. The management API returns
+only aggregated/count data, never install keys. `sampleNote` reminds viewers
+that active/version/retention metrics are an opt-in device sample, while
+download/check counters are server-side request counts.
+
 ## 6. Publish API
 
 `POST /api/v1/publish` — `Content-Type: multipart/form-data`, Bearer auth.
@@ -827,6 +980,67 @@ the files under `files/...` it points at have matching `sha256`/`size` values.
 a version a `latest.json` references; such a request returns
 `409 latest_version_conflict` before any file or pointer is modified.
 
+### 6.1 Anonymous usage telemetry (public)
+
+`POST /api/v1/telemetry` — public JSON endpoint (no auth), `Content-Type:
+application/json`, body ≤ **4 KiB** (`413 payload_too_large` above), response
+`204 No Content` with `Cache-Control: no-store`.
+
+```json
+{"schemaVersion":1,"product":"mytoken","platform":"mac",
+ "installId":"11111111-1111-4111-8111-111111111111","appVersion":"6.6.0",
+ "versionCode":0,"arch":"arm64","osVersion":"26.1","locale":"zh-CN"}
+```
+
+Validation (invalid → `400`; unknown fields are ignored):
+
+| Field | Rule |
+| --- | --- |
+| `schemaVersion` | must equal `1` |
+| `product` | valid product ID and effective (env ∪ registry); malformed → `400 invalid_product`, unknown → `404 product_not_found` |
+| `platform` | `^[a-z0-9][a-z0-9_-]{0,31}$` (mac/android are the primary dashboard platforms; other valid platform IDs are accepted) |
+| `installId` | UUID or 16–64 characters of `[A-Za-z0-9_-]`; stored only as `installKey = hex(sha256(installId))[:32]` |
+| `appVersion` | semver per `/manifests/...` rules, including `-preview.N` prereleases |
+| `versionCode` | non-negative integer (may be sent as a JSON number or numeric string); defaults to 0 |
+| `arch` | mac: `arm64` or `x86_64`; android/other: `^[A-Za-z0-9_-]{1,32}$` (e.g. `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`, `universal`) |
+| `osVersion`, `locale` | optional strings ≤ 32 characters; control characters rejected (trimmed or omitted = empty) |
+
+- Per-IP **in-memory sliding-window rate limit**: 120 requests/minute → `429
+  rate_limited` with `Retry-After` (seconds). The limiter key is a SHA-256 hash
+  of the client IP; no plaintext IP is stored.
+- A successful heartbeat upserts `<DataDir>/analytics/installs/<product>.json`
+  and sets `active[installKey] = appVersion` in the UTC+8 daily file. If the
+  same install key already has a different `lastVersion`, one update event
+  `{from,to,platform,arch,at,versionCode?,installKey}` (hashed key) is
+  appended; repeating the same version is idempotent and emits no event.
+- Logs record only `product`, `platform` and `version` (the request log omits
+  the remote address for `/api/v1/telemetry`, `/files/` and `/manifests/`);
+  the plaintext `installId`, IP and User-Agent are never written to disk.
+  Analytics write failures are logged and never fail the 204 response.
+
+**Server-side download & update-check counters** (only when
+`DIST_SERVE_STATIC=true`, i.e. the Go `serveStatic` path; see section 12):
+
+- Downloads: successful `GET /files/<product>/<platform>/<version>/<filename>`
+  increments `downloads["<platform>/<version>/<filename>/<source>"]` in the
+  day's file. `HEAD`, requests with a `Range` header (resume/partial) and
+  non-200 responses are not counted. `source` is `web` when `Referer` is
+  same-origin with the distribution site (configured `DIST_BASE_URL` or the
+  request origin), otherwise `app`. Fingerprint
+  `sha256(IP + UA + path + source)` is deduplicated in memory for 10 minutes.
+- Update checks: successful `GET
+  /manifests/<product>/<platform>/<channel>/latest.json` increments
+  `checks["<platform>/<version>"]`; a `User-Agent` matching
+  `MyToken/<semver>` records that version, anything else records `unknown`.
+  `HEAD`, Range and non-200 responses are not counted. Fingerprint
+  `sha256(IP + UA + path)` is deduplicated in memory for 10 minutes.
+- Counter write failures are logged only; file responses, update checks,
+  downloads, publish and cleanup are never affected. Because the fingerprints
+  contain hashed keys only and expire after 10 minutes, no plaintext IP/UA is
+  persisted. When `DIST_SERVE_STATIC=false` (production OpenResty serves
+  static paths directly), Go does not see these requests and cannot count
+  them; this build does not add OpenResty log-based counting.
+
 ## 7. Rollback API
 
 `POST /api/v1/rollback` — `Content-Type: application/json` (charset allowed),
@@ -863,7 +1077,7 @@ All API errors return JSON:
 
 | HTTP | `error` codes | Meaning |
 | --- | --- | --- |
-| 400 | `invalid_manifest`, `invalid_request`, `invalid_product`, `invalid_platform`, `invalid_channel`, `invalid_version`, `invalid_version_code`, `invalid_notes`, `invalid_min_supported_version`, `invalid_release_page_url`, `invalid_assets`, `too_many_assets`, `invalid_arch`, `invalid_filename`, `invalid_sha256`, `invalid_size`, `duplicate_arch`, `duplicate_filename`, `checksum_mismatch`, `size_mismatch`, `missing_manifest`, `duplicate_manifest`, `missing_asset`, `unexpected_asset`, `duplicate_asset`, `invalid_asset_field`, `empty_asset`, `unexpected_field`, `invalid_field`, `malformed_multipart`; admin: `invalid_name`, `invalid_tagline`, `invalid_website_url`, `invalid_releases_url`, `invalid_display_name`, `invalid_icon`, `invalid_image`, `unsupported_icon_type`, `empty_icon`, `invalid_retention`, `missing_asset`, `empty_asset`, `duplicate_asset` | Validation / integrity / malformed upload |
+| 400 | `invalid_manifest`, `invalid_request`, `invalid_product`, `invalid_platform`, `invalid_channel`, `invalid_version`, `invalid_version_code`, `invalid_notes`, `invalid_min_supported_version`, `invalid_release_page_url`, `invalid_assets`, `too_many_assets`, `invalid_arch`, `invalid_filename`, `invalid_sha256`, `invalid_size`, `duplicate_arch`, `duplicate_filename`, `checksum_mismatch`, `size_mismatch`, `missing_manifest`, `duplicate_manifest`, `missing_asset`, `unexpected_asset`, `duplicate_asset`, `invalid_asset_field`, `empty_asset`, `unexpected_field`, `invalid_field`, `malformed_multipart`; admin: `invalid_name`, `invalid_tagline`, `invalid_website_url`, `invalid_releases_url`, `invalid_display_name`, `invalid_icon`, `invalid_image`, `unsupported_icon_type`, `empty_icon`, `invalid_retention`, `missing_asset`, `empty_asset`, `duplicate_asset`, `invalid_days`; telemetry: `invalid_install_id`, `invalid_app_version`, `invalid_os_version`, `invalid_locale` | Validation / integrity / malformed upload |
 | 401 | `unauthorized`, `invalid_token` | Missing/malformed/unknown bearer token or session; `invalid_token` is returned for a wrong admin login password |
 | 403 | `forbidden_product` | Token is valid but bound to a different product, or admin rollback body product does not match the URL |
 | 404 | `not_found`, `version_not_found`, `product_not_found` | Unknown endpoint, rollback/patch/delete target missing, or product not configured |
@@ -871,7 +1085,7 @@ All API errors return JSON:
 | 409 | `version_conflict`, `file_conflict`, `latest_version_conflict`, `file_missing`, `product_exists`, `env_managed_product`, `version_is_latest`, `unsafe_path` | Same version/file already exists with different content; inconsistent `latest.json`; missing rename source; duplicate product ID; trying to rotate an env-managed product token; deleting a version referenced by any channel's `latest.json`; refusing to follow a symbolic link / unsafe path |
 | 413 | `payload_too_large`, `file_too_large`, `manifest_too_large`, `icon_too_large` | Size limit exceeded |
 | 415 | `unsupported_media_type` | Wrong `Content-Type` |
-| 429 | `rate_limited` | Too many failed admin login attempts from the same IP (`Retry-After` header) |
+| 429 | `rate_limited` | Too many failed admin login attempts or telemetry requests from the same IP (`Retry-After` header) |
 | 500 | `internal_error`, `corrupt_manifest` | Server-side failure (details only in logs) |
 | 503 | `admin_not_configured` | Management API requested without `DIST_ADMIN_TOKEN_SHA256` |
 
@@ -974,6 +1188,15 @@ cleanup/sweep that removes data for that product:
   tokens (plaintext and hashes), the admin password and session tokens never
   appear in logs or stored files; the plaintext publish token appears only once
   in the create/rotate response body.
+- Anonymous analytics: `POST /api/v1/telemetry` is public but strictly
+  validated (≤ 4 KiB, per-IP 120/min in-memory limit, product must be
+  effective). Only `hex(sha256(installId))[:32]` is persisted; plaintext
+  `installId`, IP and User-Agent are never written to disk, and logs for
+  telemetry/static read paths omit the remote address. Download/check
+  fingerprints and rate-limit keys exist only as in-memory hashes with short
+  TTLs. Analytics writes are best-effort (failures only log) and run under the
+  per-product lock with atomic file replacement. The analytics API is
+  authenticated like every other admin endpoint and returns aggregates only.
 
 ## 12. Local development mode
 
@@ -982,10 +1205,20 @@ cleanup/sweep that removes data for that product:
 OpenResty template. This exists for local end-to-end testing only; keep it
 `false` in production where OpenResty serves those paths.
 
-The management API and `/admin` are always served by the Go process. Set
+The management API and `/admin` are always served by the Go process; so are
+`POST /api/v1/telemetry` and the analytics management API (regardless of
+`DIST_SERVE_STATIC`). Set
 `DIST_ADMIN_TOKEN_SHA256="$(printf '%s' 'dev-admin-password' | shasum -a 256 | awk '{print $1}')"`
 (or `sha256sum` on Linux) to enable them, and point
 `DIST_ADMIN_STATIC_DIR` at a built admin console (for example
 `admin-web/dist`) to serve it at `/admin/`. Without the token, admin API
 requests return `503 admin_not_configured` and `/admin` shows an installation
 hint page.
+
+Server-side download/update-check counting only runs when Go itself serves
+`/files/` and `/manifests/` (`DIST_SERVE_STATIC=true`). With the default
+`false` setting in production, OpenResty serves those static paths directly,
+so `downloads`/`checks` remain empty until either `DIST_SERVE_STATIC=true` is
+used or a reverse-proxy-side counter is added in a future change. Heartbeat
+metrics (active devices, versions, retention, update events/funnel steps
+derived from them) work in both modes.

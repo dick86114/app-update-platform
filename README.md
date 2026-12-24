@@ -23,7 +23,7 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/admin/           admin token hash verification, in-memory sessions, login rate limiting
   internal/profile/         product profile storage/validation (<data>/profiles/<product>.json)
   internal/atomicfile/      temp + fsync + rename atomic file writes
-  internal/publish/         publish/rollback service, admin API (products/tokens/profile/icon/releases/publish/rollback/retention/storage/cleanup/sweep), product registry, retention cleanup, history index, static serving, HTTP API
+  internal/publish/         publish/rollback service, admin API (products/tokens/profile/icon/releases/publish/rollback/retention/storage/cleanup/sweep/analytics), product registry, retention cleanup, history index, static serving, telemetry, HTTP API
   internal/landing/         static landing page renderer (direction B) + embedded QR PNG
 admin-web/                  management console SPA (React + TypeScript + Vite, base /admin/)
 Dockerfile                  multi-stage image (Go 1.22 static binary + Node 22 admin-web build → Alpine, UID 10001)
@@ -135,8 +135,50 @@ curl examples.
 - **Backup tip**: installer files and version manifests older than the
   retention policy are cleaned automatically (on startup and after publishes).
   To keep more history, raise `keepVersions`/`keepDays` or disable
-  `autoCleanup`; include `profiles/`, `products/`, `settings/`, `public/` and
-  `manifests/` in backups (plus `files/` if you archive installers).
+  `autoCleanup`; include `profiles/`, `products/`, `settings/`, `public/`,
+  `analytics/` and `manifests/` in backups (plus `files/` if you archive
+  installers).
+
+## Usage analytics (anonymous telemetry + server-side counters)
+
+- **Public heartbeat endpoint** `POST /api/v1/telemetry` (JSON, body ≤ 4 KiB,
+  `Cache-Control: no-store`, `204` success, per-IP in-memory limit 120/min →
+  `429` + `Retry-After`). It accepts strictly validated anonymous device
+  snapshots (`schemaVersion`, effective `product`, `platform`, `installId`,
+  `appVersion`, `versionCode`, `arch`, optional `osVersion`/`locale`) and
+  stores only `hex(sha256(installId))[:32]`. Clients (MyToken) send it only
+  after the user opts in; active/version/retention metrics are therefore an
+  opt-in device sample.
+- **Server-side download and update-check counters** run only when
+  `DIST_SERVE_STATIC=true` (Go `serveStatic` path): successful GETs of
+  `/files/...` count downloads (`web` vs `app` by same-origin `Referer`,
+  `HEAD`/`Range` excluded) and successful GETs of `.../latest.json` count
+  update checks (`User-Agent: MyToken/<semver>` parsed, otherwise `unknown`),
+  both deduplicated in memory for 10 minutes by hashed fingerprints. With the
+  default `DIST_SERVE_STATIC=false`, OpenResty serves these static paths
+  directly and Go cannot see them, so download/check counts stay empty in that
+  mode (heartbeat-driven metrics still work).
+- **Storage**: `<DataDir>/analytics/installs/<product>.json` (hashed install
+  records, `lastSeen` older than **365 days** pruned at startup and on upsert)
+  and `<DataDir>/analytics/daily/<product>/<YYYY-MM-DD>.json` (UTC+8 daily
+  aggregates, **400-day** retention, expired files removed at startup). Files
+  are written atomically under the per-product lock (`0600`, dirs `0700`);
+  analytics write failures only log and never affect downloads, update checks,
+  publish or cleanup.
+- **Management API**: `GET /api/v1/admin/products/{product}/analytics?days=30`
+  (`days` 1–365, admin auth, `Cache-Control: no-store`) returns totals, daily
+  series, platform/arch/OS/locale segments, version distribution, adoption
+  curves, stale versions, update events/frequency/latency percentiles, update
+  funnel, retention cohorts, download/check rankings and telemetry summary.
+  See [`docs/protocol.md` §5.13](docs/protocol.md#513-usage-analytics) and
+  [§6.1](docs/protocol.md#61-anonymous-usage-telemetry-public) for fields and
+  definitions.
+- **Privacy & backups**: no plaintext IP, `User-Agent` or `installId` is
+  written to disk; logs for telemetry and static read paths omit the remote
+  address; management responses are aggregate-only. Back up
+  `<DataDir>/analytics/` alongside `profiles/`, `products/`, `settings/` and
+  `manifests/` (it is small and self-pruning; restore is optional and does not
+  break other features).
 
 ## Release history index (`history.json`)
 
@@ -280,7 +322,8 @@ environment/curl config only and is never logged.
 
 - [`docs/protocol.md`](docs/protocol.md) — URL contract, manifest schema
   (including optional `assets[].displayName`), publish/rollback API, management
-  API, error codes, landing page rules, security model.
+  API, anonymous telemetry and analytics API, error codes, landing page rules,
+  security model.
 - [`docs/runbook.md`](docs/runbook.md) — day-to-day operations quick reference.
 - [`deploy/README.md`](deploy/README.md) — ECS deployment, OpenResty/systemd
   setup, Docker Compose deployment (section 4.1), backup and rollback runbook.
@@ -307,4 +350,11 @@ environment/curl config only and is never logged.
   cleanup/deletion additionally reject symbolic links in inspected paths.
 - Uploads are streamed to temp files with size limits; failures clean up;
   manifests, pointers and landing pages are written atomically.
+- Analytics is anonymous and aggregate-only: `POST /api/v1/telemetry` accepts
+  only the validated anonymous fields, persists only a 32-hex-character SHA-256
+  install-key prefix, and never writes plaintext `installId`, IP addresses or
+  `User-Agent` values to disk. Rate-limit and dedupe keys exist only in memory
+  as hashes (10-minute dedupe TTL); management analytics responses contain no
+  install keys. Install records expire after 365 days and daily files after 400
+  days.
 - Only `127.0.0.1:8081` is bound; expose only 443 through OpenResty.
