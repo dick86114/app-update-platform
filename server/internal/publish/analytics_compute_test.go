@@ -478,6 +478,62 @@ func TestAnalyticsComputation(t *testing.T) {
 	}
 }
 
+func TestVersionDistributionOutdatedSemantics(t *testing.T) {
+	env := newTestEnv(t, nil)
+	now := time.Date(2026, 6, 15, 4, 0, 0, 0, time.UTC)
+	env.svc.now = func() time.Time { return now }
+
+	// Only a stable mac 6.6.0 release exists; android has no stable latest.
+	env.publishMacAt(t, time.Date(2026, 6, 5, 2, 0, 0, 0, time.UTC), "6.6.0", "arm64", "MyToken-6.6.0-arm64.dmg", []byte("mac"))
+
+	env.heartbeatAt(t, now, "aaaaaaaa-0000-4000-8000-000000000011", "mac", "6.6.0", "arm64", "26.1", "zh-CN", 0)
+	env.heartbeatAt(t, now, "aaaaaaaa-0000-4000-8000-000000000012", "mac", "6.7.0-preview.1", "arm64", "26.1", "zh-CN", 0)
+	env.heartbeatAt(t, now, "aaaaaaaa-0000-4000-8000-000000000013", "mac", "6.7.0", "arm64", "26.1", "zh-CN", 0)
+	env.heartbeatAt(t, now, "aaaaaaaa-0000-4000-8000-000000000014", "mac", "6.5.9", "arm64", "26.1", "zh-CN", 0)
+	env.heartbeatAt(t, now, "bbbbbbbb-0000-4000-8000-000000000015", "android", "7.0.0", "arm64-v8a", "Android 15", "zh-CN", 7000)
+
+	resp := env.svc.ComputeAnalytics("mytoken", 30)
+	if resp.LatestVersions["mac"] != "6.6.0" {
+		t.Fatalf("latestVersions = %+v, want mac=6.6.0", resp.LatestVersions)
+	}
+	if _, ok := resp.LatestVersions["android"]; ok {
+		t.Fatalf("latestVersions unexpectedly contains android: %+v", resp.LatestVersions)
+	}
+	for _, tc := range []struct {
+		platform, version  string
+		isLatest, outdated bool
+	}{
+		{"mac", "6.6.0", true, false},
+		{"mac", "6.7.0-preview.1", false, false},
+		{"mac", "6.7.0", false, false},
+		{"mac", "6.5.9", false, true},
+		{"android", "7.0.0", false, false},
+	} {
+		v, ok := findVersionDist(resp.VersionDistribution, tc.platform, tc.version)
+		if !ok {
+			t.Errorf("missing versionDistribution entry %s/%s: %+v", tc.platform, tc.version, resp.VersionDistribution)
+			continue
+		}
+		if v.IsLatest != tc.isLatest || v.Outdated != tc.outdated {
+			t.Errorf("%s/%s: isLatest=%v outdated=%v, want isLatest=%v outdated=%v",
+				tc.platform, tc.version, v.IsLatest, v.Outdated, tc.isLatest, tc.outdated)
+		}
+	}
+	// Stale must agree with outdated: only strictly older versions on a
+	// platform with a known latest are stale.
+	for _, s := range resp.Stale {
+		if s.Platform == "mac" && (s.Version == "6.7.0-preview.1" || s.Version == "6.7.0") {
+			t.Errorf("ahead/preview version marked stale: %+v", s)
+		}
+		if s.Platform == "android" {
+			t.Errorf("android has no latest manifest but appeared in stale: %+v", s)
+		}
+	}
+	if st, ok := findStale(resp.Stale, "mac", "6.5.9"); !ok || st.VersionsBehind != 1 {
+		t.Errorf("stale mac 6.5.9 = %+v ok=%v", st, ok)
+	}
+}
+
 func TestAnalyticsAdminEndpointValidationAndEmptyState(t *testing.T) {
 	env := adminEnv(t, nil)
 	fixed := time.Date(2026, 6, 15, 4, 0, 0, 0, time.UTC)

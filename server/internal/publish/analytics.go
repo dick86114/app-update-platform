@@ -663,7 +663,7 @@ func (s *Service) ComputeAnalytics(product string, days int) AnalyticsResponse {
 		latest := resp.LatestVersions[platform]
 		for version, count := range byVersion {
 			isLatest := latest != "" && version == latest
-			outdated := latest != "" && version != latest
+			outdated := latest != "" && manifest.CompareVersions(version, latest) < 0
 			resp.VersionDistribution = append(resp.VersionDistribution, AnalyticsVersionDist{
 				Version:  version,
 				Platform: platform,

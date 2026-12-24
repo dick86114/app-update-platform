@@ -804,8 +804,11 @@ Definitions (all day boundaries are **UTC+8**; the query window is the last
   grouped by their current install record. `share` is over total window-active
   for `platforms` and `locales`, and over that platform's window-active count
   for `archs`, `osVersions`, `versionDistribution` and `stale`.
-  `versionDistribution.isLatest` / `outdated` compare with `latestVersions`.
-  Empty `osVersion`/`locale` values are omitted from segments.
+  `versionDistribution.isLatest` is true only for the exact `latestVersions`
+  version; `outdated` is true only when `latestVersions` exists and the
+  version is semantically lower (`CompareVersions(version, latest) < 0`), so
+  versions ahead of latest (e.g. preview/future builds) are neither latest nor
+  outdated. Empty `osVersion`/`locale` values are omitted from segments.
 - `adoption`: one entry per stable version manifest and platform, ordered
   platform (mac, android, others) then semver descending. `daysSinceRelease`
   is the UTC+8 calendar-day difference from `publishedAt` to today;
