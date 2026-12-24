@@ -34,7 +34,17 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_request: '请求参数不合法，请检查后重试。',
   invalid_field: '请求字段不合法，请检查后重试。',
   invalid_manifest: '版本清单数据不合法。',
-  invalid_product: '产品 ID 不合法。',
+  invalid_product:
+    '产品 ID 不合法：仅允许小写字母、数字、下划线和连字符，需以字母或数字开头且不超过 32 位。',
+  product_not_found: '未找到对应产品，可能已被删除或未配置。',
+  product_exists: '该产品 ID 已存在，请更换其他产品 ID。',
+  env_managed_product:
+    '该产品由 .env 的 DIST_TOKENS 管理，无法在后台轮换发布令牌。',
+  version_is_latest: '该版本仍被某个通道的 latest 引用，无法删除；请先将 latest 切换到其他版本。',
+  invalid_retention: '保留策略不合法：保留版本数需为 1–100，保留天数需为 0–3650。',
+  invalid_keep_versions: '保留版本数需为 1–100 的整数。',
+  invalid_keep_days: '保留天数需为 0–3650 的整数（0 表示不启用按时间保留）。',
+  invalid_auto_cleanup: '自动清理开关不合法。',
   invalid_platform: '平台不合法（仅支持 macOS 与 Android）。',
   invalid_channel: '通道名称不合法。',
   invalid_version: '版本号格式不正确，需为语义化版本（如 6.5.8）。',

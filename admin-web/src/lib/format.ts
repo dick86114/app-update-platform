@@ -1,4 +1,4 @@
-import type { Release } from '../api/types';
+import type { ProductSource, ProductSummary, Release } from '../api/types';
 import { compareSemver } from './validation';
 
 const PLATFORM_ORDER = ['mac', 'android'];
@@ -38,6 +38,58 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function productSourceOf(
+  summary: Pick<ProductSummary, 'source'>,
+): ProductSource {
+  return summary.source ?? 'env';
+}
+
+export function productSourceLabel(source: ProductSource): string {
+  return source === 'registry' ? 'registry（后台新增）' : 'env（.env 环境变量）';
+}
+
+export function canRotateProductToken(
+  summary: Pick<ProductSummary, 'source' | 'canRotateToken'>,
+): boolean {
+  if (typeof summary.canRotateToken === 'boolean') return summary.canRotateToken;
+  return productSourceOf(summary) === 'registry';
+}
+
+/** Turn cleanup/skip reason codes (or backend Chinese text) into a readable label. */
+export function cleanupReasonLabel(reason: string | undefined): string {
+  const raw = (reason ?? '').trim();
+  if (!raw) return '—';
+  if (/[\u4e00-\u9fff]/.test(raw)) return raw;
+  const lower = raw.toLowerCase();
+  if (lower.includes('latest')) return '仍被 latest 引用';
+  if (
+    lower.includes('publishedat') ||
+    lower.includes('published_at') ||
+    lower.includes('missing') ||
+    lower.includes('unknown')
+  ) {
+    return '发布时间缺失，保守保留';
+  }
+  if (
+    lower.includes('keepdays') ||
+    lower.includes('keep_days') ||
+    lower.includes('days') ||
+    lower.includes('time') ||
+    lower.includes('age')
+  ) {
+    return '超出保留天数';
+  }
+  if (
+    lower.includes('keepversions') ||
+    lower.includes('keep_versions') ||
+    lower.includes('count') ||
+    lower.includes('exceed')
+  ) {
+    return '超出保留数量';
+  }
+  return raw;
 }
 
 export function formatDate(iso: string): string {
