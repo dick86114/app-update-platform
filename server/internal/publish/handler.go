@@ -33,6 +33,10 @@ type Handler struct {
 	adminAuth *admin.Authenticator
 	sessions  *admin.SessionStore
 	limiter   *admin.LoginLimiter
+
+	telemetryLimiter *slidingWindowLimiter
+	downloadDeduper  *fingerprintDeduper
+	checkDeduper     *fingerprintDeduper
 }
 
 // NewHandler returns a Handler for svc.
@@ -46,11 +50,14 @@ func NewHandler(svc *Service, logger *slog.Logger) *Handler {
 		authn, _ = admin.NewAuthenticator("")
 	}
 	return &Handler{
-		svc:       svc,
-		log:       logger,
-		adminAuth: authn,
-		sessions:  admin.NewSessionStore(),
-		limiter:   admin.NewLoginLimiter(),
+		svc:              svc,
+		log:              logger,
+		adminAuth:        authn,
+		sessions:         admin.NewSessionStore(),
+		limiter:          admin.NewLoginLimiter(),
+		telemetryLimiter: newSlidingWindowLimiter(telemetryRatePerMinute, telemetryRateWindow),
+		downloadDeduper:  newFingerprintDeduper(analyticsDedupeTTL),
+		checkDeduper:     newFingerprintDeduper(analyticsDedupeTTL),
 	}
 }
 
@@ -85,13 +92,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	defer func() {
-		h.log.Info("request",
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
-			"remote", r.RemoteAddr,
-		)
+		}
+		// Telemetry and public static read paths must not persist client IPs in
+		// logs (analytics rate limiting / dedupe keep only hashed keys in memory).
+		p := r.URL.Path
+		if p != "/api/v1/telemetry" && !strings.HasPrefix(p, "/files/") && !strings.HasPrefix(p, "/manifests/") {
+			attrs = append(attrs, "remote", r.RemoteAddr)
+		}
+		h.log.Info("request", attrs...)
 	}()
 
 	switch {
@@ -118,6 +131,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleRollback(rec, r)
+
+	case r.URL.Path == "/api/v1/telemetry":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			h.writeAPIError(rec, r, apiErr(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
+			return
+		}
+		h.handleTelemetry(rec, r)
 
 	case r.URL.Path == "/api/v1/admin/login":
 		h.handleAdminLogin(rec, r)
@@ -336,10 +357,27 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/manifests/"):
 		w.Header().Set("Cache-Control", "no-cache")
-		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "manifests"), strings.TrimPrefix(r.URL.Path, "/manifests/"))
+		rel := strings.TrimPrefix(r.URL.Path, "/manifests/")
+		var hook func()
+		if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+			if product, platform, ok := parseAnalyticsCheckPath(rel); ok && h.svc.HasProduct(product) {
+				hook = func() { h.countCheck(product, platform, r) }
+			}
+		}
+		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "manifests"), rel, hook)
 	case strings.HasPrefix(r.URL.Path, "/files/"):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "files"), strings.TrimPrefix(r.URL.Path, "/files/"))
+		rel := strings.TrimPrefix(r.URL.Path, "/files/")
+		var hook func()
+		if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+			if product, platform, version, filename, ok := parseAnalyticsDownloadPath(rel); ok && h.svc.HasProduct(product) {
+				hook = func() {
+					source := downloadSource(r, h.svc.cfg)
+					h.countDownload(product, platform, version, filename, source, r)
+				}
+			}
+		}
+		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "files"), rel, hook)
 	case strings.HasPrefix(r.URL.Path, "/p/"):
 		rel := strings.TrimPrefix(r.URL.Path, "/p/")
 		if ext, ok := iconAssetExt(rel); ok {
@@ -361,13 +399,16 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request) {
 		if rel == "" || strings.HasSuffix(rel, "/") {
 			rel += "index.html"
 		}
-		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "public", "p"), rel)
+		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "public", "p"), rel, nil)
 	default:
 		h.writeAPIError(w, r, apiErr(http.StatusNotFound, "not_found", "not found"))
 	}
 }
 
-func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, root, rel string) {
+// serveFile serves one static file. hook, when non-nil, runs after the file
+// has been opened and validated but before response bytes are written; it is
+// used for non-blocking analytics counting on successful reads.
+func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, root, rel string, hook func()) {
 	rel = strings.TrimPrefix(rel, "/")
 	clean := path.Clean("/" + rel)
 	if clean == "/" || strings.HasSuffix(clean, "/") {
@@ -390,6 +431,9 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, root, rel st
 	if err != nil || info.IsDir() {
 		h.writeAPIError(w, r, apiErr(http.StatusNotFound, "not_found", "not found"))
 		return
+	}
+	if hook != nil {
+		hook()
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)

@@ -458,6 +458,16 @@ func (h *Handler) handleAdminProduct(w http.ResponseWriter, r *http.Request) {
 		}
 		h.handleAdminSweep(w, r, product)
 
+	case len(segs) == 2 && segs[1] == "analytics":
+		if r.Method != http.MethodGet {
+			h.methodNotAllowed(w, r, "GET")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminAnalytics(w, r, product)
+
 	default:
 		h.writeAPIError(w, r, apiErr(http.StatusNotFound, "not_found", "unknown endpoint"))
 	}

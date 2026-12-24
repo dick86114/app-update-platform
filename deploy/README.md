@@ -38,11 +38,23 @@ Internet ──HTTPS──▶ OpenResty (443, server_name download.<main-domain>
                      ├─ /admin       → proxy_pass http://127.0.0.1:8081  (management SPA, DIST_ADMIN_STATIC_DIR)
                      └─ /            → 302 /p/<first-product>/
                                     dist-publisher (127.0.0.1:8081, user appdist)
-                                      └─ writes /srv/app-dist/{files,manifests,profiles,products,settings,public,tmp}
+                                      └─ writes /srv/app-dist/{files,manifests,profiles,products,settings,analytics,public,tmp}
 ```
 
 The Go service is only reachable on loopback. Only 80/443 are exposed in the
 security group; never open 8081.
+
+Anonymous usage analytics adds `/srv/app-dist/analytics/` (mode 0700, files
+0600): `installs/<product>.json` holds hashed install records (365-day
+retention) and `daily/<product>/<YYYY-MM-DD>.json` holds UTC+8 daily aggregates
+(400-day retention); both are logged-only on write failure and never block
+downloads, update checks, publish or cleanup. Server-side download and
+update-check counters (web/app download ranking, `MyToken/<semver>` update
+checks) are only counted when Go serves `/files/` and `/manifests/`, i.e.
+`DIST_SERVE_STATIC=true` (Docker Compose OpenResty option 2 / local dev).
+With the default `false` (OpenResty serves static paths directly) these two
+counters remain empty; heartbeat-based active/version/retention metrics still
+work, and no OpenResty-side counter is configured.
 
 With Docker Compose (section 4.1) the same picture holds: the container runs
 as UID/GID `10001`, the host directory `/srv/app-dist` is bind-mounted as the
@@ -115,7 +127,7 @@ sudo useradd --system --home-dir /srv/app-dist --shell /usr/sbin/nologin appdist
 # Data root: world-readable static output, writable only by appdist
 sudo install -d -m 755 -o appdist -g appdist /srv/app-dist
 sudo install -d -m 755 -o appdist -g appdist /srv/app-dist/files /srv/app-dist/manifests /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
-sudo install -d -m 700 -o appdist -g appdist /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings
+sudo install -d -m 700 -o appdist -g appdist /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings /srv/app-dist/analytics
 
 # Config directory and env file (root-owned, mode 600; systemd reads it as root)
 sudo install -d -m 755 /etc/app-dist
@@ -182,21 +194,21 @@ The systemd deployment remains supported; pick one or the other per host.
 ### 4.1.1 Prepare directories and configuration
 
 The container runs as UID/GID `10001` and writes under `/srv/app-dist`
-(`files/`, `manifests/`, `profiles/`, `products/`, `settings/`, `public/`,
-`tmp/`). `deploy/docker-compose.yml`
+(`files/`, `manifests/`, `profiles/`, `products/`, `settings/`, `analytics/`,
+`public/`, `tmp/`). `deploy/docker-compose.yml`
 bind-mounts host `/srv/app-dist` there by default; override the host path with
 `DIST_HOST_DATA_DIR=/path` (shell environment or `deploy/.env`).
 
 ```bash
 # Data root owned by the container user. dist-publisher creates and chmods
-# the subdirectories on startup (dirs 0755; tmp/products/settings 0700; output
-# files are written with explicit 0644, product registry records 0600), so
-# pre-creating them is optional but makes ownership explicit and is required if
-# you want OpenResty to read them right away.
+# the subdirectories on startup (dirs 0755; tmp/products/settings/analytics
+# 0700; output files are written with explicit 0644, product registry and
+# analytics files 0600), so pre-creating them is optional but makes ownership
+# explicit and is required if you want OpenResty to read them right away.
 sudo install -d -m 755 -o 10001 -g 10001 \
   /srv/app-dist /srv/app-dist/files /srv/app-dist/manifests \
   /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
-sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings
+sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings /srv/app-dist/analytics
 # Equivalent, if the directory already exists (e.g. migrating from systemd):
 #   sudo chown -R 10001:10001 /srv/app-dist
 
@@ -476,7 +488,7 @@ Backups back up the same host paths as section 7:
 ```bash
 STAMP="$(date +%Y%m%d-%H%M%S)"
 sudo install -d -m 700 /var/backups/app-dist
-sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles public
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles analytics public
 sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C deploy dist-publisher.env
 # Optional off-box copy of the large artifacts:
 # rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/
@@ -879,6 +891,7 @@ Back up these paths regularly (suggested location `/var/backups/app-dist/`):
 | `/srv/app-dist/profiles/` | Product profile (name, tagline, links, icon URL) | daily `tar -czf` |
 | `/srv/app-dist/products/` | Product registry for products added in the admin console/API (token hashes only, mode 600) | daily `tar -czf` |
 | `/srv/app-dist/settings/` | Retention policy per product (`keepVersions`, `keepDays`, `autoCleanup`) | daily `tar -czf` |
+| `/srv/app-dist/analytics/` | Anonymous usage analytics: hashed install records (`installs/`, 365-day retention) and UTC+8 daily aggregates (`daily/`, 400-day retention). Contains no plaintext IP/UA/installId; optional to restore (self-pruning, recreated if missing) | daily `tar -czf` (small) |
 | `/srv/app-dist/public/` | Landing pages + uploaded icons under `public/p/<product>/assets/` (landing pages are regenerated on changes; icons are content-addressed uploads) | daily `tar -czf` |
 | `/srv/app-dist/files/` | Installer artifacts (large; auto-cleaned per retention policy) | periodic `rsync -a` to object storage / another disk |
 | `/etc/app-dist/dist-publisher.env` | Token hashes + config (contains no plaintext tokens) | root-only backup, mode 600 |
@@ -894,13 +907,20 @@ Back up these paths regularly (suggested location `/var/backups/app-dist/`):
 > (stored in `/srv/app-dist/settings/`), and archive `/srv/app-dist/files/` on a
 > schedule. `POST /api/v1/admin/products/{product}/sweep` can remove
 > unreferenced installer directories; preview it with `{"dryRun":true}` first.
+>
+> **Analytics retention:** `/srv/app-dist/analytics/installs/` keeps install
+> records for 365 days and `/srv/app-dist/analytics/daily/` keeps UTC+8 daily
+> files for 400 days (pruned at startup/upsert). Back them up with the small
+> daily tar; restoring them is optional and never breaks publishing or
+> downloads. Download/update-check counters only accumulate when
+> `DIST_SERVE_STATIC=true`.
 
 Example (adjust paths/retention):
 
 ```bash
 sudo install -d -m 700 /var/backups/app-dist
 STAMP="$(date +%Y%m%d-%H%M%S)"
-sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles products settings public
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles products settings analytics public
 sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C /etc/app-dist dist-publisher.env /etc/systemd/system/dist-publisher.service
 # Large artifacts (optional, off-box preferred):
 # rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/

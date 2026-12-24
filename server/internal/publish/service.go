@@ -70,6 +70,10 @@ type Service struct {
 	// registry changes so new/rotated tokens take effect immediately.
 	tokenMu      sync.RWMutex
 	tokenEntries []auth.Entry
+
+	// analyticsCache caches parsed daily analytics files by path + mtime/size.
+	analyticsCacheMu sync.Mutex
+	analyticsCache   map[string]analyticsDailyCacheEntry
 }
 
 // NewService validates cfg, prepares the data directory layout and returns a
@@ -95,13 +99,14 @@ func NewService(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	profiles := profile.NewStore(cfg.DataDir)
 	profiles.SetClock(time.Now)
 	s := &Service{
-		cfg:        cfg,
-		profiles:   profiles,
-		log:        logger,
-		locks:      newKeyedMutex(),
-		now:        time.Now,
-		envEntries: authn.Entries(),
-		registry:   make(map[string]productRecord),
+		cfg:            cfg,
+		profiles:       profiles,
+		log:            logger,
+		locks:          newKeyedMutex(),
+		now:            time.Now,
+		envEntries:     authn.Entries(),
+		registry:       make(map[string]productRecord),
+		analyticsCache: make(map[string]analyticsDailyCacheEntry),
 	}
 	if err := s.ensureLayout(); err != nil {
 		return nil, err
@@ -112,6 +117,7 @@ func NewService(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	s.registryMu.Unlock()
 	s.backfillHistories()
 	s.runStartupCleanup()
+	s.runStartupAnalyticsCleanup()
 	return s, nil
 }
 
@@ -160,6 +166,9 @@ func (s *Service) ensureLayout() error {
 		{filepath.Join(dataDir, "profiles"), 0o755},
 		{filepath.Join(dataDir, "products"), 0o700},
 		{filepath.Join(dataDir, "settings"), 0o700},
+		{filepath.Join(dataDir, "analytics"), 0o700},
+		{filepath.Join(dataDir, "analytics", "installs"), 0o700},
+		{filepath.Join(dataDir, "analytics", "daily"), 0o700},
 		{filepath.Join(dataDir, "public"), 0o755},
 		{filepath.Join(dataDir, "public", "p"), 0o755},
 		{filepath.Join(dataDir, "tmp"), 0o700},
