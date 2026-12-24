@@ -359,9 +359,11 @@ export function StorageView({
           </div>
           <div className="stat-grid">
             <div className="stat-card">
-              <span className="stat-label">数据目录占用</span>
+              <span className="stat-label">安装包总计</span>
               <strong className="stat-value">{formatBytes(storage.totalBytes)}</strong>
-              <span className="stat-sub">安装包文件 {formatBytes(storage.filesBytes)}</span>
+              <span className="stat-sub">
+                安装包文件（files/） {formatBytes(storage.filesBytes)}
+              </span>
             </div>
             <div className="stat-card">
               <span className="stat-label">磁盘剩余</span>

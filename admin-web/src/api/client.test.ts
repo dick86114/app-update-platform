@@ -411,9 +411,15 @@ describe('product management, storage and cleanup API', () => {
           keepVersions: 5,
           keepDays: 0,
           candidates: [
-            { platform: 'mac', version: '6.5.5', bytes: 8400000, channels: ['stable'], reason: 'exceeds keepVersions' },
+            {
+              platform: 'mac',
+              version: '6.5.5',
+              bytes: 8400000,
+              channels: ['stable'],
+              reason: 'exceeds_keep_versions',
+            },
           ],
-          skipped: [{ platform: 'mac', version: '6.5.8', reason: 'latest' }],
+          skipped: [{ platform: 'mac', version: '6.5.8', reason: 'referenced_by_latest' }],
           deleted: [],
           freedBytes: 8400000,
         }),
@@ -449,8 +455,8 @@ describe('product management, storage and cleanup API', () => {
     expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/cleanup');
     expect(lastCall(fetchMock)[1].method).toBe('POST');
     expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: true });
-    expect(preview.candidates[0].reason).toBe('exceeds keepVersions');
-    expect(preview.skipped[0].reason).toBe('latest');
+    expect(preview.candidates[0].reason).toBe('exceeds_keep_versions');
+    expect(preview.skipped[0].reason).toBe('referenced_by_latest');
 
     const executed = await runCleanup('mytoken', false);
     expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: false });
@@ -655,6 +661,12 @@ describe('error mapping', () => {
       'DIST_TOKENS',
     );
     expect(describeError(new ApiError(409, 'version_is_latest', 'latest'))).toContain('latest');
+    expect(describeError(new ApiError(409, 'unsafe_path', 'unsafe symlink path'))).toContain(
+      '路径不安全',
+    );
+    expect(describeError(new ApiError(409, 'file_missing', 'source file missing'))).toContain(
+      '安装包文件缺失',
+    );
     expect(describeError(new ApiError(400, 'invalid_retention', 'bad retention'))).toContain(
       '保留策略',
     );
@@ -664,10 +676,6 @@ describe('error mapping', () => {
     expect(describeError(new ApiError(400, 'invalid_product', 'bad product'))).toContain(
       '产品 ID 不合法',
     );
-    expect(describeError(new ApiError(400, 'invalid_keep_versions', 'bad'))).toContain(
-      '保留版本数',
-    );
-    expect(describeError(new ApiError(400, 'invalid_keep_days', 'bad'))).toContain('保留天数');
     expect(describeError(new ApiError(500, 'internal_error', 'boom'))).toContain('服务端');
     expect(describeError(new ApiError(422, 'weird_error', 'something English'))).toBe(
       '请求失败（HTTP 422 · weird_error）。',

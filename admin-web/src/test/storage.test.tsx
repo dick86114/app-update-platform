@@ -41,7 +41,8 @@ describe('storage view and release deletion', () => {
     const user = userEvent.setup();
     await openStorage(user);
 
-    expect(screen.getByText('数据目录占用')).toBeInTheDocument();
+    expect(screen.getByText('安装包总计')).toBeInTheDocument();
+    expect(screen.getByText(/安装包文件（files\/）/)).toBeInTheDocument();
     expect(screen.getByText('磁盘剩余')).toBeInTheDocument();
     expect(screen.getByText('磁盘使用率')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: '磁盘使用率' })).toBeInTheDocument();
@@ -215,7 +216,7 @@ describe('cleanup and sweep', () => {
           bytes: 8_500_000,
           channels: ['stable'],
           publishedAt: '2026-12-22T04:39:00Z',
-          reason: 'exceeds keepVersions',
+          reason: 'exceeds_keep_versions',
         },
         {
           platform: 'mac',
@@ -223,10 +224,17 @@ describe('cleanup and sweep', () => {
           bytes: 8_400_000,
           channels: ['stable'],
           publishedAt: '2026-12-21T16:28:00Z',
-          reason: 'exceeds keepDays',
+          reason: 'exceeds_keep_versions_and_days',
         },
       ],
-      skipped: [{ platform: 'android', version: '6.5.8', reason: 'latest referenced' }],
+      skipped: [
+        { platform: 'android', version: '6.5.8', reason: 'referenced_by_latest' },
+        {
+          platform: 'android',
+          version: '6.4.7-preview.1',
+          reason: 'latest_check_failed',
+        },
+      ],
     };
     product.cleanup = cleanup;
     const user = userEvent.setup();
@@ -237,10 +245,11 @@ describe('cleanup and sweep', () => {
     expect(within(dialog).getByText('清理候选（2）')).toBeInTheDocument();
     expect(within(dialog).getByText('v6.5.6')).toBeInTheDocument();
     expect(within(dialog).getByText('v6.5.5')).toBeInTheDocument();
-    expect(within(dialog).getByText(/原因：超出保留数量/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/原因：超出保留天数/)).toBeInTheDocument();
-    expect(within(dialog).getByText('跳过项（1）')).toBeInTheDocument();
+    expect(within(dialog).getByText(/原因：超出保留数量 · 发布于/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/原因：超出保留数量与天数 · 发布于/)).toBeInTheDocument();
+    expect(within(dialog).getByText('跳过项（2）')).toBeInTheDocument();
     expect(within(dialog).getByText(/原因：仍被 latest 引用/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/原因：无法确认 latest 引用，保守保留/)).toBeInTheDocument();
     expect(within(dialog).getByText('16.1 MB')).toBeInTheDocument();
     expect(within(dialog).getByText(/保留策略：最近 5 个版本/)).toBeInTheDocument();
 

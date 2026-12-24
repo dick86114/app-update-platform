@@ -396,15 +396,21 @@ export class FakeAdminServer {
       const versions = [...registry.entries()].sort((a, b) => compareSemver(b[0], a[0]));
       versions.forEach(([version, info], index) => {
         if (info.isLatest) {
-          if (index >= retention.keepVersions) skipped.push({ platform, version, reason: 'latest' });
+          if (index >= retention.keepVersions) {
+            skipped.push({ platform, version, reason: 'referenced_by_latest' });
+          }
           return;
         }
         const withinCount = index < retention.keepVersions;
         if (withinCount) return;
         const publishedMs = info.publishedAt ? Date.parse(info.publishedAt) : Number.NaN;
         if (retention.keepDays > 0) {
+          if (!info.publishedAt) {
+            skipped.push({ platform, version, reason: 'missing_published_at' });
+            return;
+          }
           if (!Number.isFinite(publishedMs)) {
-            skipped.push({ platform, version, reason: 'missing publishedAt' });
+            skipped.push({ platform, version, reason: 'invalid_published_at' });
             return;
           }
           if (nowMs - publishedMs <= retention.keepDays * 86_400_000) return;
@@ -429,9 +435,9 @@ export class FakeAdminServer {
           channels: [...info.channels],
           ...(info.publishedAt ? { publishedAt: info.publishedAt } : {}),
           reason:
-            retention.keepDays > 0 && Number.isFinite(publishedMs)
-              ? 'exceeds keepDays'
-              : 'exceeds keepVersions',
+            retention.keepDays > 0
+              ? 'exceeds_keep_versions_and_days'
+              : 'exceeds_keep_versions',
         });
       });
     }
@@ -647,7 +653,11 @@ export class FakeAdminServer {
             release.platform === candidate.platform && release.version === candidate.version,
         );
         if (matches.some((release) => release.isLatest)) {
-          skipped.push({ platform: candidate.platform, version: candidate.version, reason: 'latest' });
+          skipped.push({
+            platform: candidate.platform,
+            version: candidate.version,
+            reason: 'referenced_by_latest',
+          });
           continue;
         }
         freedBytes += candidate.bytes ?? 0;

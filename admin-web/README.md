@@ -41,7 +41,7 @@ go run ./cmd/dist-publisher
 - **上传新安装包弹窗**：平台（macOS/Android）、通道（stable/beta/preview）、版本号、versionCode（Android 必填）、架构、拖拽/选择安装包（前端校验扩展名/文件名/大小）、更新说明、发布页地址、安装包显示名、强制更新、允许覆盖已有版本；XHR 上传进度条、错误提示（含 409 冲突）、发布按钮；发布成功后刷新列表并选中新版本。
 - **新增产品弹窗**（侧栏 / 产品切换菜单；无产品时也可在空态直接新增）：产品 ID、产品名称、副标题、官网地址、发布页地址；ID 正则 `^[a-z0-9][a-z0-9_-]{0,31}$` 与后端资料校验规则一致；成功后展示一次性发布令牌（复制按钮 + 「关闭后无法再次查看，请立即保存」警告）、刷新产品列表并切到新产品；明文令牌仅保存在弹窗组件内存中，关闭即丢弃，不写入存储/URL/日志。
 - **产品信息弹窗**：图标选择与预览（PNG/JPEG ≤ 512 KiB，可移除）、产品名称、副标题、只读产品 ID、官网地址、发布页地址；「发布令牌与来源」显示 `env` / `registry` 来源：registry 产品提供「重新生成发布令牌」二次确认与一次性新令牌展示（同样支持复制与警告），env 产品由 `.env` 的 `DIST_TOKENS` 管理并禁用轮换。保存后先 `PUT profile` 再上传/移除图标并刷新界面。
-- **存储与清理视图**（侧栏工作区导航）：占用概览（数据目录占用、安装包文件大小、磁盘剩余/总量/使用率与按平台占用）、版本存储列表（版本、大小、发布时间、versionCode、各通道 `latest` / `当前 latest` 标记、文件明细、是否可删除）、保留策略设置（自动清理开关、保留最近 N 个版本 1–100、同时保留最近 D 天内发布的版本 0–3650（0=不启用），说明「最近 N 个 ∪ 最近 D 天内发布 ∪ 任意通道 latest」并集规则；保存后 toast）、删除版本确认弹窗（latest 禁用并说明原因；说明会删除所有通道的清单与安装包并重建 history/公开页）、清理旧版本预览→确认（候选原因/skipped/预计释放空间）、清理未引用文件预览→确认；loading / empty / error 状态齐全。
+- **存储与清理视图**（侧栏工作区导航）：占用概览（安装包总计、安装包文件（files/）、磁盘剩余/总量/使用率与按平台占用）、版本存储列表（版本、大小、发布时间、versionCode、各通道 `latest` / `当前 latest` 标记、文件明细、是否可删除）、保留策略设置（自动清理开关、保留最近 N 个版本 1–100、同时保留最近 D 天内发布的版本 0–3650（0=不启用），说明「最近 N 个 ∪ 最近 D 天内发布 ∪ 任意通道 latest」并集规则；保存后 toast）、删除版本确认弹窗（latest 禁用并说明原因；说明会删除所有通道的清单与安装包并重建 history/公开页）、清理旧版本预览→确认（候选原因/skipped/预计释放空间；后端 reason code 精确映射中文）、清理未引用文件预览→确认；loading / empty / error 状态齐全。
 - **回滚 / 设为当前确认弹窗**：展示目标版本与影响说明；失败时保留弹窗并显示错误。
 - **可访问性**：所有控件有关联 label、可见焦点、键盘可操作（菜单、弹窗焦点陷阱、Esc 关闭、拖拽区 Enter/Space）、`role="alert"` 错误提示、`prefers-reduced-motion` / `prefers-reduced-transparency` / `prefers-contrast` 支持；正文 14px。
 
@@ -70,7 +70,7 @@ go run ./cmd/dist-publisher
 | POST | `/products/{product}/cleanup` | JSON `{dryRun}` → `{dryRun,keepVersions,keepDays,candidates,skipped,deleted,freedBytes}` |
 | POST | `/products/{product}/sweep` | JSON `{dryRun}` → `{dryRun,candidates,deleted,freedBytes}` |
 
-- 所有服务端错误 `{error,message}` 由 `src/api/errors.ts` 映射为中文可读提示（含 `product_exists`、`env_managed_product`、`version_is_latest`、`invalid_retention`、`product_not_found`、`invalid_product` 与未知错误兜底）；未知错误回退为 HTTP 状态说明。
+- 所有服务端错误 `{error,message}` 由 `src/api/errors.ts` 映射为中文可读提示（含 `product_exists`、`env_managed_product`、`version_is_latest`、`unsafe_path`、`file_missing`、`invalid_retention`、`product_not_found`、`invalid_product` 与未知错误兜底）；未知错误回退为 HTTP 状态说明。
 - 任意已认证请求返回 401 时触发全局处理：清空会话状态并回到登录页，提示「登录已过期，请重新登录。」。
 - 保存 / 回滚 / 发布 / 产品信息成功后都会重新拉取 `products` 与 `releases`，保持列表、侧栏与右侧检查器同步。
 - 前端预校验与后端规则对齐：semver、versionCode（Android 必填 > 0）、文件名 `^[A-Za-z0-9._-]+$` 且不含 `..`/不以 `.` 开头、平台扩展名（mac `.dmg`/`.zip`，android `.apk`）、安装包 ≤ 512 MiB、图标 PNG/JPEG ≤ 512 KiB、notes ≤ 100,000 字节、displayName ≤ 80 字节单行、产品名称 1–64 字节单行、副标题 ≤ 160 字节单行、http(s) URL（无 userinfo/空白/控制字符）、最低支持版本不高于当前版本。
