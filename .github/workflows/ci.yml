@@ -205,9 +205,12 @@ jobs:
           set -euo pipefail
           fail() { echo "ADMIN-DISABLED SMOKE FAIL: $*" >&2; exit 1; }
           NOADMIN_BASE="http://127.0.0.1:${DIST_NOADMIN_PORT}"
+          # Data dir is chowned to the container user (10001); response files
+          # stay in a runner-owned temp dir.
+          NOADMIN_DATA="$(mktemp -d)"
+          sudo chown -R 10001:10001 "$NOADMIN_DATA"
           NOADMIN_TMP="$(mktemp -d)"
-          sudo chown -R 10001:10001 "$NOADMIN_TMP"
-          trap 'docker rm -f dist-publisher-noadmin >/dev/null 2>&1 || true; sudo rm -rf "$NOADMIN_TMP"' EXIT
+          trap 'docker rm -f dist-publisher-noadmin >/dev/null 2>&1 || true; sudo rm -rf "$NOADMIN_DATA"; rm -rf "$NOADMIN_TMP"' EXIT
           TOKEN_HASH="$(printf '%s' "$DIST_TOKEN" | sha256sum | awk '{print $1}')"
           # Same image and hardening as compose, but with no admin token hash.
           docker run -d --name dist-publisher-noadmin \
@@ -220,7 +223,7 @@ jobs:
             -e DIST_DATA_DIR=/srv/app-dist \
             -e "DIST_BASE_URL=${NOADMIN_BASE}" \
             -e "DIST_TOKENS=mytoken=${TOKEN_HASH}" \
-            -v "${NOADMIN_TMP}:/srv/app-dist" \
+            -v "${NOADMIN_DATA}:/srv/app-dist" \
             "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}" >/dev/null
           READY=false
           for _ in $(seq 1 30); do
