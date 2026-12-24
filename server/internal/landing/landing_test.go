@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	stdhtml "html"
 	"image/png"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,93 @@ import (
 )
 
 const testIconURL = "/p/mytoken/assets/icon-0123456789ab.png"
+
+var (
+	linkTagRe     = regexp.MustCompile(`(?i)<link\b[^>]*>`)
+	faviconLinkRe = regexp.MustCompile(`^<link rel="icon" type="(image/png|image/jpeg|image/svg\+xml)" href="([^"]*)">$`)
+)
+
+// assertOnlyFaviconLink checks that the page contains exactly one <link>
+// element, that it is the favicon with an allowed MIME type, and that its href
+// is either a validated same-product icon path or the inline SVG data URI.
+// It returns the href attribute value.
+func assertOnlyFaviconLink(t *testing.T, html, product string) string {
+	t.Helper()
+	links := linkTagRe.FindAllString(html, -1)
+	if len(links) != 1 {
+		t.Fatalf("expected exactly one <link> (favicon), got %d: %v", len(links), links)
+	}
+	link := links[0]
+	// html/template escapes "+" in attribute values as &#43;, so match against
+	// the entity-decoded markup (browsers decode entities before parsing).
+	decoded := stdhtml.UnescapeString(link)
+	m := faviconLinkRe.FindStringSubmatch(decoded)
+	if m == nil {
+		t.Fatalf("unexpected <link> markup %q", link)
+	}
+	lower := strings.ToLower(decoded)
+	for _, forbidden := range []string{"stylesheet", "preconnect", "dns-prefetch", "preload", "prefetch", "http://", "https://", "//", "<script"} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("favicon <link> contains forbidden fragment %q: %q", forbidden, link)
+		}
+	}
+	href := m[2]
+	iconPrefix := "/p/" + product + "/assets/icon-"
+	if !strings.HasPrefix(href, iconPrefix) && !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Errorf("favicon href is neither a product icon path nor an inline SVG data URI: %q", href)
+	}
+	return href
+}
+
+// assertNoExternalResources checks that the page stays zero-JS and does not
+// load external resources (scripts, stylesheets, images, fonts, CSS imports).
+// Ordinary navigation links in <a href> are not resource loads.
+func assertNoExternalResources(t *testing.T, html string) {
+	t.Helper()
+	lower := strings.ToLower(html)
+	for _, forbidden := range []string{"<script", "<iframe", "<object", "<embed", "@import", "javascript:", "onclick=", "cdn.", "googleapis", "jsdelivr", "unpkg"} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("landing HTML contains forbidden fragment %q", forbidden)
+		}
+	}
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(?:src|srcset|poster)\s*=\s*["']\s*(?:https?:)?//`),
+		regexp.MustCompile(`(?i)url\(\s*["']?\s*(?:https?:)?//`),
+	}
+	for _, re := range patterns {
+		if loc := re.FindString(lower); loc != "" {
+			t.Errorf("landing HTML loads an external resource: %q", loc)
+		}
+	}
+}
+
+// decodeFaviconSVG extracts the single favicon <link> from html, requires it
+// to be the inline SVG monogram fallback, and returns the decoded SVG.
+func decodeFaviconSVG(t *testing.T, html string) string {
+	t.Helper()
+	links := linkTagRe.FindAllString(html, -1)
+	if len(links) != 1 {
+		t.Fatalf("expected exactly one <link> (favicon), got %d: %v", len(links), links)
+	}
+	// html/template escapes "+" in attribute values as &#43;; browsers decode
+	// entities before base64 decoding, so mirror that here.
+	decoded := stdhtml.UnescapeString(links[0])
+	const prefix = `href="data:image/svg+xml;base64,`
+	idx := strings.Index(decoded, prefix)
+	if idx < 0 {
+		t.Fatalf("missing inline SVG favicon data URI in %q", links[0])
+	}
+	rest := decoded[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		t.Fatal("unterminated favicon data URI")
+	}
+	raw, err := base64.StdEncoding.DecodeString(rest[:end])
+	if err != nil {
+		t.Fatalf("decode favicon base64: %v", err)
+	}
+	return string(raw)
+}
 
 func samplePage() Page {
 	return Page{
@@ -198,12 +286,19 @@ func TestRenderMacAndAndroid(t *testing.T) {
 		}
 	}
 
-	// No JavaScript, external resources or fabricated demo data.
+	// No JavaScript, external resources or fabricated demo data. The single
+	// <link> allowed is the favicon; everything else stays forbidden.
 	lower := strings.ToLower(html)
-	for _, forbidden := range []string{"<script", "<link", "cdn.", "googleapis", "jsdelivr", "unpkg", "http://", "javascript:", "onclick=", "@import", "routin", "演示数据"} {
+	for _, forbidden := range []string{"<script", "cdn.", "googleapis", "jsdelivr", "unpkg", "http://", "javascript:", "onclick=", "@import", "routin", "演示数据"} {
 		if strings.Contains(lower, forbidden) {
 			t.Errorf("landing HTML contains forbidden fragment %q", forbidden)
 		}
+	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Errorf("default page should use the inline SVG monogram favicon, got href %q", href)
+	}
+	if svg := decodeFaviconSVG(t, html); !strings.Contains(svg, ">M</text>") {
+		t.Errorf("default favicon SVG missing monogram: %s", svg)
 	}
 
 	// Embedded QR data URI must decode to a valid PNG of the configured size,
@@ -248,6 +343,7 @@ func TestRenderProfileFieldsAndIcon(t *testing.T) {
 		`href="https://example.com/product"`,
 		`href="https://example.com/releases"`,
 		`<img src="/p/mytoken/assets/icon-0123456789ab.png"`,
+		`<link rel="icon" type="image/png" href="/p/mytoken/assets/icon-0123456789ab.png">`,
 		"访问官网",
 		"查看发布页",
 		"查看完整发布说明",
@@ -263,6 +359,10 @@ func TestRenderProfileFieldsAndIcon(t *testing.T) {
 	if strings.Contains(html, "<b>菜单</b>") {
 		t.Error("tagline was not HTML-escaped")
 	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); strings.HasPrefix(href, "data:image/svg+xml") {
+		t.Error("page with a valid icon should not render the default SVG favicon")
+	}
+	assertNoExternalResources(t, html)
 }
 
 func TestRenderUnsafeProfileFieldsDropped(t *testing.T) {
@@ -284,19 +384,151 @@ func TestRenderUnsafeProfileFieldsDropped(t *testing.T) {
 	if strings.Contains(html, `/p/mytoken/assets/`) {
 		t.Error("invalid icon URL should not be rendered")
 	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Errorf("invalid icon URL should fall back to the default favicon, got href %q", href)
+	}
+	if svg := decodeFaviconSVG(t, html); !strings.Contains(svg, ">M</text>") {
+		t.Errorf("default favicon missing monogram: %s", svg)
+	}
 	if !strings.Contains(html, "官方安装包下载") {
 		t.Error("expected fallback hero copy when tagline is empty")
 	}
+	assertNoExternalResources(t, html)
 	// An icon URL belonging to another product is also rejected.
 	page.IconURL = "/p/other/assets/icon-0123456789ab.png"
 	html = renderString(t, page)
 	if strings.Contains(html, "/p/other/assets/") {
 		t.Error("cross-product icon URL should be rejected")
 	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Errorf("cross-product icon URL should fall back to the default favicon, got href %q", href)
+	}
 	page.IconURL = "/p/mytoken/assets/icon-0123456789ab.svg"
 	html = renderString(t, page)
 	if strings.Contains(html, "icon-0123456789ab.svg") {
 		t.Error("non png/jpg icon URL should be rejected")
+	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Errorf("unsupported icon type should fall back to the default favicon, got href %q", href)
+	}
+}
+
+func TestRenderFaviconUploadedIconTypes(t *testing.T) {
+	cases := []struct {
+		name     string
+		iconURL  string
+		wantType string
+	}{
+		{"png", "/p/mytoken/assets/icon-0123456789ab.png", "image/png"},
+		{"jpg", "/p/mytoken/assets/icon-fedcba987654.jpg", "image/jpeg"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := samplePage()
+			page.IconURL = tc.iconURL
+			html := renderString(t, page)
+			want := `<link rel="icon" type="` + tc.wantType + `" href="` + tc.iconURL + `">`
+			if !strings.Contains(html, want) {
+				t.Errorf("favicon link missing: want %q", want)
+			}
+			if href := assertOnlyFaviconLink(t, html, "mytoken"); href != tc.iconURL {
+				t.Errorf("favicon href = %q, want %q", href, tc.iconURL)
+			}
+			if href := assertOnlyFaviconLink(t, html, "mytoken"); strings.HasPrefix(href, "data:image/svg+xml") {
+				t.Error("page with an uploaded icon must not render the fallback SVG favicon")
+			}
+			assertNoExternalResources(t, html)
+		})
+	}
+}
+
+func TestRenderFaviconFollowsIconChanges(t *testing.T) {
+	pngURL := "/p/mytoken/assets/icon-0123456789ab.png"
+	jpgURL := "/p/mytoken/assets/icon-fedcba987654.jpg"
+
+	// No icon: inline SVG monogram fallback.
+	page := samplePage()
+	html := renderString(t, page)
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Fatalf("no icon should use the inline SVG favicon, got %q", href)
+	}
+	if svg := decodeFaviconSVG(t, html); !strings.Contains(svg, ">M</text>") {
+		t.Errorf("default favicon missing monogram: %s", svg)
+	}
+
+	// Upload PNG: favicon switches to the product icon.
+	page.IconURL = pngURL
+	html = renderString(t, page)
+	if !strings.Contains(html, `<link rel="icon" type="image/png" href="`+pngURL+`">`) {
+		t.Error("favicon did not switch to the uploaded PNG icon")
+	}
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); strings.HasPrefix(href, "data:image/svg+xml") {
+		t.Error("fallback favicon should be gone once an icon is uploaded")
+	}
+
+	// Replace with a JPEG (new content hash): favicon follows the new href/type.
+	page.IconURL = jpgURL
+	html = renderString(t, page)
+	if !strings.Contains(html, `<link rel="icon" type="image/jpeg" href="`+jpgURL+`">`) {
+		t.Error("favicon did not switch to the replacement JPEG icon")
+	}
+	if strings.Contains(html, pngURL) {
+		t.Error("stale PNG icon URL still rendered after replacement")
+	}
+	assertOnlyFaviconLink(t, html, "mytoken")
+
+	// Remove the icon: favicon reverts to the monogram SVG and no icon path remains.
+	page.IconURL = ""
+	html = renderString(t, page)
+	if href := assertOnlyFaviconLink(t, html, "mytoken"); !strings.HasPrefix(href, "data:image/svg+xml;base64,") {
+		t.Fatalf("removed icon should revert to the inline SVG favicon, got %q", href)
+	}
+	if strings.Contains(html, "/p/mytoken/assets/") {
+		t.Error("removed icon URL should no longer be rendered")
+	}
+	if svg := decodeFaviconSVG(t, html); !strings.Contains(svg, ">M</text>") {
+		t.Errorf("reverted favicon missing monogram: %s", svg)
+	}
+	assertNoExternalResources(t, html)
+}
+
+func TestRenderFaviconMonogramEscaping(t *testing.T) {
+	cases := []struct {
+		name        string
+		productName string
+		wantText    string
+	}{
+		{"markup", "<b>Bad & Co</b>", "&lt;"},
+		{"chinese", "我的应用", "我"},
+		{"control character", "\x01App", "?"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Render(Page{Product: "mytoken", ProductName: tc.productName, GeneratedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)})
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			html := string(out)
+			assertOnlyFaviconLink(t, html, "mytoken")
+			assertNoExternalResources(t, html)
+			svg := decodeFaviconSVG(t, html)
+			if !strings.Contains(svg, ">"+tc.wantText+"</text>") {
+				t.Errorf("favicon SVG monogram = missing %q: %s", tc.wantText, svg)
+			}
+			if strings.Contains(svg, "<b>") {
+				t.Errorf("unescaped markup in favicon SVG: %s", svg)
+			}
+			if strings.ContainsRune(svg, 0x01) {
+				t.Errorf("control character leaked into favicon SVG: %q", svg)
+			}
+			// The only URL-like string allowed is the SVG namespace identifier.
+			rest := strings.ReplaceAll(svg, `xmlns="http://www.w3.org/2000/svg"`, "")
+			for _, forbidden := range []string{"<script", "<image", "<use", "xlink:href", "href=", "http://", "https://"} {
+				if strings.Contains(strings.ToLower(rest), forbidden) {
+					t.Errorf("favicon SVG contains forbidden fragment %q: %s", forbidden, svg)
+				}
+			}
+		})
 	}
 }
 
@@ -481,6 +713,7 @@ func TestRenderEmptyWithProfileIconAndTagline(t *testing.T) {
 		"MyToken",
 		"把多个大模型服务的用量收进菜单栏。",
 		`<img src="/p/mytoken/assets/icon-0123456789ab.png"`,
+		`<link rel="icon" type="image/png" href="/p/mytoken/assets/icon-0123456789ab.png">`,
 		"暂无正式版本",
 		`href="https://example.com/product"`,
 		"访问官网",
@@ -505,6 +738,8 @@ func TestRenderEmptyWithProfileIconAndTagline(t *testing.T) {
 	if strings.Contains(html, `class="monogram"`) {
 		t.Error("empty state with a valid icon should not render the monogram")
 	}
+	assertOnlyFaviconLink(t, html, "mytoken")
+	assertNoExternalResources(t, html)
 }
 
 func TestRenderEmptyDisplayNameFallsBackToProductID(t *testing.T) {
