@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
@@ -15,38 +14,68 @@ import (
 
 // ProductSummary is one entry of GET /api/v1/admin/products.
 type ProductSummary struct {
-	Product      string          `json:"product"`
-	Profile      profile.Profile `json:"profile"`
-	ReleaseCount int             `json:"releaseCount"`
+	Product        string          `json:"product"`
+	Profile        profile.Profile `json:"profile"`
+	ReleaseCount   int             `json:"releaseCount"`
+	Source         string          `json:"source"`
+	CreatedAt      string          `json:"createdAt,omitempty"`
+	UpdatedAt      string          `json:"updatedAt,omitempty"`
+	CanRotateToken bool            `json:"canRotateToken"`
 }
 
-// HasProduct reports whether product is configured in DIST_TOKENS.
+// Product source values returned by ListProducts.
+const (
+	ProductSourceEnv      = "env"
+	ProductSourceRegistry = "registry"
+)
+
+// HasProduct reports whether product is effective: configured in DIST_TOKENS
+// or registered through the management API.
 func (s *Service) HasProduct(product string) bool {
-	_, ok := s.cfg.Tokens[product]
+	if _, ok := s.cfg.Tokens[product]; ok {
+		return true
+	}
+	s.registryMu.RLock()
+	defer s.registryMu.RUnlock()
+	_, ok := s.registry[product]
 	return ok
 }
 
-// ListProducts returns the configured products (sorted by ID) with their
-// effective profile and total release count.
+// ListProducts returns the effective products (DIST_TOKENS env products plus
+// registry products, sorted by ID) with their effective profile and total
+// release count. Token hashes are never included.
 func (s *Service) ListProducts() ([]ProductSummary, error) {
-	ids := make([]string, 0, len(s.cfg.Tokens))
-	for id := range s.cfg.Tokens {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := s.productIDs()
 	out := make([]ProductSummary, 0, len(ids))
 	for _, id := range ids {
 		releases, err := s.listReleaseManifests(id)
 		if err != nil {
 			return nil, errInternal("list releases for %s: %v", id, err)
 		}
-		out = append(out, ProductSummary{
+		summary := ProductSummary{
 			Product:      id,
 			Profile:      s.loadProfile(id),
 			ReleaseCount: len(releases),
-		})
+		}
+		if _, isEnv := s.cfg.Tokens[id]; isEnv {
+			summary.Source = ProductSourceEnv
+			summary.CanRotateToken = false
+		} else if rec, ok := s.registryRecord(id); ok {
+			summary.Source = ProductSourceRegistry
+			summary.CreatedAt = rec.CreatedAt
+			summary.UpdatedAt = rec.UpdatedAt
+			summary.CanRotateToken = true
+		}
+		out = append(out, summary)
 	}
 	return out, nil
+}
+
+func (s *Service) registryRecord(product string) (productRecord, bool) {
+	s.registryMu.RLock()
+	defer s.registryMu.RUnlock()
+	rec, ok := s.registry[product]
+	return rec, ok
 }
 
 // SaveProfile validates and persists the editable profile fields, regenerates

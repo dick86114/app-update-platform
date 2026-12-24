@@ -20,9 +20,24 @@ error codes and security model of the app update distribution platform.
 The Go service writes every file atomically (temp file in the same directory,
 `fsync`, `rename`) and regenerates the product landing page and channel
 history indexes (`history.json`) after each publish or rollback, release edit,
-profile update or icon change. Operations for the same product are serialised
-with an in-process mutex; run a single `dist-publisher` instance per data
+profile update, icon change, version deletion or cleanup that removes a
+version. Operations for the same product (publishes, cleanup, sweep, version
+deletion, retention/profile/icon/release edits) are serialised with an
+in-process per-product mutex; run a single `dist-publisher` instance per data
 directory.
+
+Data directory layout:
+
+```
+<DataDir>/
+  files/       installers: files/<product>/<platform>/<version>/<filename>
+  manifests/   latest.json, versions/<version>.json, history.json per channel
+  profiles/    profiles/<product>.json (public product profile)
+  products/    products/<product>.json (registry-managed product + token hash, 0600)
+  settings/    settings/<product>.json (retention policy)
+  public/p/    public/p/<product>/index.html + assets/icon-*
+  tmp/         streamed upload staging (0700)
+```
 
 ## 2. URL contract
 
@@ -41,6 +56,8 @@ request (`X-Forwarded-Proto` / TLS / `Host`); production should set
 | Download landing page | `/p/<product>/` |
 | Uploaded product icon | `/p/<product>/assets/icon-<sha256 first 12 hex>.<png\|jpg>` |
 | Product profile (on disk) | `<DataDir>/profiles/<product>.json` |
+| Product registry (on disk) | `<DataDir>/products/<product>.json` (0600; token SHA-256 only) |
+| Retention policy (on disk) | `<DataDir>/settings/<product>.json` |
 | Publish API | `POST /api/v1/publish` |
 | Rollback API | `POST /api/v1/rollback` |
 | Health check | `GET /api/v1/health` |
@@ -63,7 +80,7 @@ Path segment rules (enforced before anything touches the filesystem):
 
 | Segment | Rule |
 | --- | --- |
-| `product` | `^[a-z0-9][a-z0-9_-]{0,31}$`, must be configured with a token |
+| `product` | `^[a-z0-9][a-z0-9_-]{0,31}$`, must be effective (configured in `DIST_TOKENS` or registered in `<DataDir>/products/`) |
 | `platform` | `mac` or `android` |
 | `channel` | `^[a-z0-9][a-z0-9_-]{0,31}$`; default `stable`; `beta`/`preview` supported |
 | `version` | `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$`, max 64 chars |
@@ -206,13 +223,26 @@ Generation and coverage:
 ## 4. Authentication
 
 - Header: `Authorization: Bearer <token>`.
-- Configuration stores only `SHA-256(token)` per product (`DIST_TOKENS`).
-  Tokens are compared in constant time against every configured product.
+- Effective products are the union of `DIST_TOKENS` env products
+  (`source: "env"`) and products registered through the management API
+  (`source: "registry"`, stored at `<DataDir>/products/<product>.json`).
+- Only `SHA-256(token)` is stored for each product (in the env file or the
+  0600 registry file). The server compares the token hash in constant time
+  against every effective product (branch-free accumulation) and succeeds only
+  when exactly one product matches.
+- Registry token changes (create/rotate) take effect for authentication
+  immediately without restarting the service; creating or rotating a token
+  rejects a hash that is already bound to any env or registry product.
+- The plaintext publish token is returned exactly once in the create/rotate
+  response; it is never written to disk, logged, or exposed by any other
+  endpoint (token hashes are never returned either).
 - Each token is bound to exactly one product. A valid token used for a different
   `product` returns `403 forbidden_product`.
 - Missing/malformed header or unknown token returns `401 unauthorized` with
   `WWW-Authenticate: Bearer realm="app-dist"`.
-- Tokens are never logged and never written to disk by the server.
+- Tokens are never logged and never written to disk by the server. Env-managed
+  products keep their token in `DIST_TOKENS`; rotating them through the API is
+  rejected with `409 env_managed_product`.
 
 ### 4.1 Management authentication
 
@@ -256,11 +286,70 @@ publishing and static reads are unaffected.
 
 ### 5.2 Products and profile
 
-`GET /api/v1/admin/products` → `{"products":[{"product":"mytoken","profile":{...},"releaseCount":N}]}`.
-Only products configured in `DIST_TOKENS` are administered (sorted by product
-ID); `releaseCount` is the number of valid release manifests across all
-platforms and channels. Unknown/invalid product segments return
-`404 product_not_found` / `400 invalid_product`.
+Product sources (both are administered identically by every product endpoint):
+
+- **`env`**: products configured in `DIST_TOKENS` (with optional display names
+  from `DIST_PRODUCT_NAMES`). Their publish tokens are managed only through the
+  environment file + restart; `POST .../token/rotate` returns
+  `409 env_managed_product`.
+- **`registry`**: products created through the management API and stored at
+  `<DataDir>/products/<product>.json` (atomic writes, mode `0600`) with
+  `{schemaVersion:1, product, publishTokenSHA256, createdAt, updatedAt}`. Only
+  the token hash is stored; the plaintext token is returned once at creation or
+  rotation and is never included in profiles, list responses or logs.
+
+`GET /api/v1/admin/products` → `{"products":[ProductSummary]}` (sorted by
+product ID), where each summary contains:
+
+```json
+{
+  "product": "mytoken",
+  "profile": {"schemaVersion": 1, "product": "mytoken", "name": "MyToken", "...": "..."},
+  "releaseCount": 3,
+  "source": "env",
+  "createdAt": "2026-12-24T09:00:00Z",
+  "updatedAt": "2026-12-24T09:00:00Z",
+  "canRotateToken": false
+}
+```
+
+`releaseCount` is the number of valid release manifests across all platforms
+and channels. `source` is `"env"` or `"registry"`; `createdAt`/`updatedAt` are
+present only for registry products; `canRotateToken` is `true` for registry
+products and `false` for env products. Token hashes are never returned.
+Unknown/invalid product segments on any `/api/v1/admin/products/{product}/...`
+endpoint return `404 product_not_found` / `400 invalid_product`; registry
+products are treated as valid for releases, profile, icon, publish, rollback,
+retention, storage, cleanup and sweep. Every management API response carries
+`Cache-Control: no-store`.
+
+`POST /api/v1/admin/products` — JSON
+`{"product":"newapp","name?":"New App","tagline?":"...","websiteURL?":"https://...","releasesURL?":"https://..."}`:
+
+- `product` must match `^[a-z0-9][a-z0-9_-]{0,31}$` (`400 invalid_product`) and
+  must not already exist in `DIST_TOKENS` or the registry
+  (`409 product_exists`).
+- Profile fields reuse the profile validation rules below (`400 invalid_name`,
+  `invalid_tagline`, `invalid_website_url`, `invalid_releases_url`). When
+  `name` is omitted or whitespace-only it defaults to the
+  `DIST_PRODUCT_NAMES` entry for the product or the product ID.
+- Generates a publish token from 32 `crypto/rand` bytes rendered as 64
+  lowercase hex characters, stores only its SHA-256 hash in the registry,
+  saves the initial profile and renders an empty-state landing page.
+- Response `201` (the plaintext token appears only here):
+
+```json
+{"product":"newapp","token":"<64 lowercase hex, shown once>","profile":{...}}
+```
+
+`POST /api/v1/admin/products/{product}/token/rotate` — registry products get
+a fresh token, their registry hash and `updatedAt` are overwritten and the old
+token stops working immediately; response `200 {"product":"...","token":"<shown once>"}`.
+Env products return `409 env_managed_product` (edit `DIST_TOKENS` in the
+environment and restart instead); unknown products return
+`404 product_not_found`. Creation and rotation reject any token hash already
+bound to an env or registry product; registry changes take effect for
+authentication without a restart.
 
 Profile storage: `<DataDir>/profiles/<product>.json` (atomic writes, mode 0644):
 
@@ -434,6 +523,188 @@ not exist.
   `503` HTML installation hint page is returned without leaking filesystem
   paths.
 
+### 5.8 Retention policy
+
+`GET /api/v1/admin/products/{product}/retention` → current
+`RetentionSettings`; `PUT` — JSON `{"keepVersions":N,"keepDays":D,"autoCleanup":bool}`
+(all fields optional; omitted fields keep the current value, or the default
+when no settings file exists yet — an old client that omits `keepDays` keeps
+the saved value or defaults to `0`). Both return `200` with the effective
+settings:
+
+```json
+{
+  "schemaVersion": 1,
+  "product": "mytoken",
+  "keepVersions": 5,
+  "keepDays": 0,
+  "autoCleanup": true,
+  "updatedAt": "2026-12-24T09:00:00Z"
+}
+```
+
+- Stored at `<DataDir>/settings/<product>.json` (atomic write, mode `0644`).
+- Defaults: `keepVersions=5`, `keepDays=0` (time rule disabled),
+  `autoCleanup=true`. Valid ranges: `keepVersions` 1–100, `keepDays` 0–3650
+  days. Out-of-range or wrongly typed values return `400 invalid_retention`;
+  malformed JSON returns `400 invalid_request`. Changes apply to subsequent
+  automatic and manual cleanup runs immediately.
+- **Retention rule** (union, evaluated per `(product, platform, channel)` with
+  that channel's `versions/` sorted semver-descending and indexed `i` from 0):
+  a version is kept iff any of:
+  1. it is the channel's `latest.json` target (always kept); or
+  2. `i < keepVersions` (newest N versions); or
+  3. `keepDays > 0` and the manifest's `publishedAt` is at most `keepDays` days
+     old (versions published within the last D days; if `publishedAt` is
+     missing or unparseable the version is conservatively kept and recorded as
+     skipped with `missing_published_at` / `invalid_published_at`).
+- Versions that fail all three conditions become cleanup candidates (reason
+  `exceeds_keep_versions` when `keepDays=0`, or
+  `exceeds_keep_versions_and_days` when `keepDays>0` and both the count and
+  time checks fail). A candidate referenced by **any** channel's `latest.json`
+  is skipped with reason `referenced_by_latest`. Deletion is cross-channel: it
+  removes the version manifest from every channel and the shared
+  `files/<product>/<platform>/<version>/` directory.
+- Automatic cleanup runs once at service startup (`NewService`, after layout
+  and history backfill) for every effective product with `autoCleanup=true`,
+  after every successful publish of that product (including admin publish;
+  rollback does not change the version set), and on demand via `POST .../cleanup`.
+  **Note for backups:** versions outside the retention policy are deleted from
+  `files/` and `manifests/` automatically; increase `keepVersions` or disable
+  `autoCleanup` if you need to retain older installers.
+
+### 5.9 Storage usage
+
+`GET /api/v1/admin/products/{product}/storage` → `200`:
+
+```json
+{
+  "product": "mytoken",
+  "totalBytes": 123456,
+  "filesBytes": 123456,
+  "disk": {"totalBytes": 107374182400, "freeBytes": 53687091200},
+  "platforms": [
+    {
+      "platform": "mac",
+      "totalBytes": 100000,
+      "versions": [
+        {
+          "version": "6.5.9",
+          "versionCode": 0,
+          "bytes": 60000,
+          "files": [{"filename": "MyToken-6.5.9-arm64.dmg", "size": 60000}],
+          "channels": [{"channel": "stable", "isLatest": true, "inHistory": true}],
+          "isLatestAnyChannel": true,
+          "deletable": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Counts only regular files under `<DataDir>/files/<product>/`; installers
+  shared by multiple channels for the same version are counted once (per
+  version directory). `totalBytes` and `filesBytes` both reflect those
+  installer files.
+- `disk` reports the filesystem hosting the data directory via `statfs`
+  (`freeBytes` = available bytes); it is `null` when `statfs` fails.
+- `channels[].isLatest` says whether that channel's `latest.json` points at the
+  version; `channels[].inHistory` says whether the version is listed in that
+  channel's `history.json`. `isLatestAnyChannel` is true when any channel's
+  `latest.json` references the version; `deletable` is false for any latest
+  version and true otherwise.
+- Missing files/directories are tolerated (reported as 0 bytes / empty file
+  lists, never an error). `platforms` and `files`/`channels` arrays are `[]`
+  when empty.
+- Only retrieval of metadata; no cleanup is performed by this endpoint.
+
+### 5.10 Cleanup (preview and execute)
+
+`POST /api/v1/admin/products/{product}/cleanup` — JSON `{"dryRun":bool}`
+(`{}` or an empty body means `dryRun=false`). Computes the retention rule and,
+unless `dryRun=true`, deletes candidates under the product lock, then rebuilds
+the landing page and all channel history indexes:
+
+```json
+{
+  "dryRun": false,
+  "keepVersions": 5,
+  "keepDays": 0,
+  "candidates": [
+    {"platform":"mac","version":"6.4.0","bytes":12345,"channels":["stable"],
+     "publishedAt":"2026-11-01T00:00:00Z","reason":"exceeds_keep_versions"}
+  ],
+  "skipped": [
+    {"platform":"mac","version":"6.4.1","reason":"referenced_by_latest"}
+  ],
+  "deleted": [
+    {"platform":"mac","version":"6.4.0","bytes":12345,"channels":["stable"],
+     "publishedAt":"2026-11-01T00:00:00Z","reason":"exceeds_keep_versions"}
+  ],
+  "freedBytes": 12345
+}
+```
+
+- `candidates[].bytes` / `freedBytes` are installer bytes under
+  `files/<product>/<platform>/<version>/` (manifest JSON sizes are not
+  included); `channels` lists the channels whose version manifest would be
+  deleted for the shared version.
+- `skipped[].reason`: `referenced_by_latest` (another channel's latest),
+  `missing_published_at` / `invalid_published_at` (conservative keep),
+  `latest_check_failed`, or `unsafe_path` failures reported as errors.
+- `dryRun=true` performs no writes at all (no manifest/file deletion, no
+  landing/history rewrite, `deleted=[]`, `freedBytes=0`). Actual runs log the
+  deleted versions and `freedBytes`; skipped versions are logged with their
+  reason.
+
+### 5.11 Manual version deletion
+
+`DELETE /api/v1/admin/products/{product}/releases/{platform}/{version}` →
+`200 {"deleted":true,"platform":"mac","version":"6.5.8","freedBytes":12345}`.
+Deletes the `(product, platform, version)` object across all channels:
+
+1. Any channel's `latest.json` referencing the version → `409 version_is_latest`;
+   the request is rejected before anything is modified.
+2. Removes `manifests/<product>/<platform>/<channel>/versions/<version>.json`
+   from every valid channel.
+3. Removes the whole `files/<product>/<platform>/<version>/` directory.
+4. Rebuilds the landing page and every channel's `history.json`.
+
+- Symlinks and paths escaping the data root are refused (`409 unsafe_path`);
+  safety checks run before any removal so a rejected request leaves manifests
+  and installers untouched. `freedBytes` is the installer bytes removed.
+- Deletion is idempotent in the sense that a second request for an already
+  removed version returns `404 version_not_found`; invalid platform/version
+  segments return `400 invalid_platform` / `invalid_version`.
+
+### 5.12 Unreferenced installer sweep
+
+`POST /api/v1/admin/products/{product}/sweep` — JSON `{"dryRun":bool}`. Scans
+`files/<product>/<platform>/<version>/` directories and selects those whose
+version has no valid version manifest in any channel and is not referenced by
+any channel's `latest.json` (for example orphaned uploads or directories left
+after a corrupt manifest). Returns:
+
+```json
+{
+  "dryRun": false,
+  "candidates": [{"platform":"mac","version":"6.4.0","bytes":12345}],
+  "deleted": [{"platform":"mac","version":"6.4.0","bytes":12345}],
+  "freedBytes": 12345
+}
+```
+
+- Valid versions and versions referenced by any `latest.json` are always kept.
+- Symbolic links (version directories or entries inside them) are never
+  followed or deleted; such candidates are skipped with a warning.
+- `dryRun=true` lists candidates without modifying anything. Actual runs
+  delete candidates under the product lock, log the freed bytes and rebuild
+  landing/history indexes.
+- Only `files/` installer directories are swept; `profiles/`, icons,
+  `latest.json`, `manifests/` and staged uploads in `tmp/` are not removed by
+  this endpoint.
+
 ## 6. Publish API
 
 `POST /api/v1/publish` — `Content-Type: multipart/form-data`, Bearer auth.
@@ -592,12 +863,12 @@ All API errors return JSON:
 
 | HTTP | `error` codes | Meaning |
 | --- | --- | --- |
-| 400 | `invalid_manifest`, `invalid_request`, `invalid_product`, `invalid_platform`, `invalid_channel`, `invalid_version`, `invalid_version_code`, `invalid_notes`, `invalid_min_supported_version`, `invalid_release_page_url`, `invalid_assets`, `too_many_assets`, `invalid_arch`, `invalid_filename`, `invalid_sha256`, `invalid_size`, `duplicate_arch`, `duplicate_filename`, `checksum_mismatch`, `size_mismatch`, `missing_manifest`, `duplicate_manifest`, `missing_asset`, `unexpected_asset`, `duplicate_asset`, `invalid_asset_field`, `empty_asset`, `unexpected_field`, `invalid_field`, `malformed_multipart`; admin: `invalid_name`, `invalid_tagline`, `invalid_website_url`, `invalid_releases_url`, `invalid_display_name`, `invalid_icon`, `invalid_image`, `unsupported_icon_type`, `empty_icon`, `missing_asset`, `empty_asset`, `duplicate_asset` | Validation / integrity / malformed upload |
+| 400 | `invalid_manifest`, `invalid_request`, `invalid_product`, `invalid_platform`, `invalid_channel`, `invalid_version`, `invalid_version_code`, `invalid_notes`, `invalid_min_supported_version`, `invalid_release_page_url`, `invalid_assets`, `too_many_assets`, `invalid_arch`, `invalid_filename`, `invalid_sha256`, `invalid_size`, `duplicate_arch`, `duplicate_filename`, `checksum_mismatch`, `size_mismatch`, `missing_manifest`, `duplicate_manifest`, `missing_asset`, `unexpected_asset`, `duplicate_asset`, `invalid_asset_field`, `empty_asset`, `unexpected_field`, `invalid_field`, `malformed_multipart`; admin: `invalid_name`, `invalid_tagline`, `invalid_website_url`, `invalid_releases_url`, `invalid_display_name`, `invalid_icon`, `invalid_image`, `unsupported_icon_type`, `empty_icon`, `invalid_retention`, `missing_asset`, `empty_asset`, `duplicate_asset` | Validation / integrity / malformed upload |
 | 401 | `unauthorized`, `invalid_token` | Missing/malformed/unknown bearer token or session; `invalid_token` is returned for a wrong admin login password |
 | 403 | `forbidden_product` | Token is valid but bound to a different product, or admin rollback body product does not match the URL |
-| 404 | `not_found`, `version_not_found`, `product_not_found` | Unknown endpoint, rollback/patch target missing, or product not configured |
+| 404 | `not_found`, `version_not_found`, `product_not_found` | Unknown endpoint, rollback/patch/delete target missing, or product not configured |
 | 405 | `method_not_allowed` | Wrong HTTP method (see `Allow` header) |
-| 409 | `version_conflict`, `file_conflict`, `latest_version_conflict`, `file_missing` | Same version/file already exists with different content; a historical/allowReplace publish would make `latest.json` inconsistent; or an admin rename source file is missing |
+| 409 | `version_conflict`, `file_conflict`, `latest_version_conflict`, `file_missing`, `product_exists`, `env_managed_product`, `version_is_latest`, `unsafe_path` | Same version/file already exists with different content; inconsistent `latest.json`; missing rename source; duplicate product ID; trying to rotate an env-managed product token; deleting a version referenced by any channel's `latest.json`; refusing to follow a symbolic link / unsafe path |
 | 413 | `payload_too_large`, `file_too_large`, `manifest_too_large`, `icon_too_large` | Size limit exceeded |
 | 415 | `unsupported_media_type` | Wrong `Content-Type` |
 | 429 | `rate_limited` | Too many failed admin login attempts from the same IP (`Retry-After` header) |
@@ -610,7 +881,8 @@ Authentication is checked before the request body is read. Product ownership
 ## 10. Landing page
 
 Generated statically at `public/p/<product>/index.html` on every publish,
-rollback, release patch, profile update and icon change for that product:
+rollback, release patch, profile update, icon change, version deletion or
+cleanup/sweep that removes data for that product:
 
 - **Direction B editorial light design**: white / `#f5f5f7` surfaces, link blue
   `#0066cc` / button blue `#0071e3`, macOS blue / Android green platform cards,
@@ -658,16 +930,25 @@ rollback, release patch, profile update and icon change for that product:
 
 ## 11. Security model
 
-- Only token SHA-256 hashes are stored in configuration (`/etc/app-dist/
-  dist-publisher.env`, mode 600). Plaintext tokens live only in CI secrets.
-- Constant-time token hash comparison; product binding; cross-product `403`.
+- Product publish tokens are stored only as SHA-256 hashes: env products in
+  `/etc/app-dist/dist-publisher.env` (mode 600) and registry products in
+  `<DataDir>/products/<product>.json` (mode 0600). Plaintext tokens exist only
+  in CI secrets and the one-time create/rotate response; they are never stored
+  on disk or logged.
+- Constant-time token hash comparison across every effective (env + registry)
+  product; branch-free accumulation; product binding; cross-product `403`.
+  Registry create/rotate updates the in-memory token snapshot immediately and
+  rejects hashes already bound to another product.
 - Strict regex validation of every path segment plus a `safeJoin` check that
   rejects `.`, `..`, path separators and NUL, preventing path traversal.
 - Uploads stream to `<data>/tmp` (same filesystem) with a hard size cap; failed
   or rejected requests delete all temp files; nothing is written into
   `files/`, `manifests/` or `public/` until validation passes.
-- Atomic writes (temp + fsync + rename) for manifests, landing pages and
-  assets; per-product lock for concurrent publishes.
+- Atomic writes (temp + fsync + rename) for manifests, landing pages, assets,
+  product registry records and retention settings; per-product lock for
+  concurrent publishes, cleanup, sweep, version deletion and admin edits so
+  manifests, latest pointers and installer directories cannot be interleaved
+  destructively.
 - Static read paths are read-only (OpenResty `limit_except GET HEAD`, directory
   listing disabled, hidden files denied). The API listens on loopback only.
 - Management API: admin password stored only as a SHA-256 hash
@@ -683,9 +964,16 @@ rollback, release patch, profile update and icon change for that product:
   `<DataDir>/public/p/<product>/assets/`; every path segment and filename is
   regex/safeJoin validated; release edits run under the per-product lock and
   rename files with hardlinks/copies while keeping old URLs valid.
-- Requests are logged without Authorization headers or bodies; tokens, the
-  admin password and session tokens never appear in logs, responses or stored
-  files.
+- Registry/settings writes use atomic replacement with explicit modes (`0600`
+  for product records, `0644` for retention settings). `GET /api/v1/admin/products`
+  never returns token hashes. Cleanup/version deletion/sweep refuse symbolic
+  links in the paths they inspect or remove, reject path segments escaping the
+  data root, never delete a version referenced by any channel's `latest.json`,
+  and check safety across all targets before removing anything.
+- Requests are logged without Authorization headers or bodies; product publish
+  tokens (plaintext and hashes), the admin password and session tokens never
+  appear in logs or stored files; the plaintext publish token appears only once
+  in the create/rotate response body.
 
 ## 12. Local development mode
 

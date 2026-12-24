@@ -76,3 +76,50 @@ func TestParseAuthorization(t *testing.T) {
 		}
 	}
 }
+
+func TestNewEntriesAndAuthenticateEntries(t *testing.T) {
+	ha, _ := ParseHash(HashToken("token-a"))
+	hb, _ := ParseHash(HashToken("token-b"))
+	if _, err := ParseHash("short"); err == nil {
+		t.Error("ParseHash accepted a short hash")
+	}
+	if _, err := NewEntries(nil); err == nil {
+		t.Error("NewEntries accepted an empty list")
+	}
+	if _, err := NewEntries([]Entry{{Product: "a", Hash: ha}, {Product: "a", Hash: hb}}); err == nil {
+		t.Error("NewEntries accepted duplicate products")
+	}
+	if _, err := NewEntries([]Entry{{Product: "a", Hash: ha}, {Product: "b", Hash: ha}}); err == nil {
+		t.Error("NewEntries accepted duplicate hashes")
+	}
+	authn, err := NewEntries([]Entry{{Product: "beta", Hash: hb}, {Product: "alpha", Hash: ha}})
+	if err != nil {
+		t.Fatalf("NewEntries: %v", err)
+	}
+	entries := authn.Entries()
+	if len(entries) != 2 || entries[0].Product != "alpha" || entries[1].Product != "beta" {
+		t.Errorf("Entries() = %+v", entries)
+	}
+	// Mutating the returned copy does not affect the authenticator.
+	entries[0].Product = "mutated"
+	if p, ok := authn.Authenticate("token-a"); !ok || p != "alpha" {
+		t.Errorf("Authenticate after copy mutation = %q, %v", p, ok)
+	}
+	if p, ok := AuthenticateEntries("token-b", entries); !ok || p != "beta" {
+		t.Errorf("AuthenticateEntries = %q, %v", p, ok)
+	}
+	if _, ok := AuthenticateEntries("wrong", entries); ok {
+		t.Error("AuthenticateEntries accepted wrong token")
+	}
+	if _, ok := AuthenticateEntries("", entries); ok {
+		t.Error("AuthenticateEntries accepted empty token")
+	}
+	if _, ok := AuthenticateEntries("token-a", nil); ok {
+		t.Error("AuthenticateEntries accepted nil entries")
+	}
+	// Duplicated hashes must not authenticate (exactly one match required).
+	dup := []Entry{{Product: "a", Hash: ha}, {Product: "b", Hash: ha}}
+	if p, ok := AuthenticateEntries("token-a", dup); ok {
+		t.Errorf("duplicate hash authenticated as %q", p)
+	}
+}

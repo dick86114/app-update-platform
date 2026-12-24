@@ -260,8 +260,8 @@ func (h *Handler) handleAdminSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleAdminProducts(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.methodNotAllowed(w, r, "GET")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		h.methodNotAllowed(w, r, "GET, POST")
 		return
 	}
 	if !h.requireAdminConfigured(w, r) {
@@ -270,12 +270,37 @@ func (h *Handler) handleAdminProducts(w http.ResponseWriter, r *http.Request) {
 	if !h.requireAdmin(w, r) {
 		return
 	}
-	products, err := h.svc.ListProducts()
+	if r.Method == http.MethodGet {
+		products, err := h.svc.ListProducts()
+		if err != nil {
+			h.writeAPIError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, productsResponse{Products: products})
+		return
+	}
+	h.handleAdminProductCreate(w, r)
+}
+
+func (h *Handler) handleAdminProductCreate(w http.ResponseWriter, r *http.Request) {
+	if !h.requireJSONContentType(w, r) {
+		return
+	}
+	data, ok := h.readJSONBody(w, r, maxProfileBodyBytes)
+	if !ok {
+		return
+	}
+	var in CreateProductRequest
+	if err := json.Unmarshal(data, &in); err != nil {
+		h.writeAPIError(w, r, apiErr(http.StatusBadRequest, "invalid_request", "request body is not valid JSON"))
+		return
+	}
+	res, err := h.svc.CreateProduct(in, h.svc.BaseURLForRequest(r))
 	if err != nil {
 		h.writeAPIError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, productsResponse{Products: products})
+	writeJSON(w, http.StatusCreated, res)
 }
 
 func (h *Handler) resolveAdminProduct(w http.ResponseWriter, r *http.Request, product string) bool {
@@ -368,6 +393,70 @@ func (h *Handler) handleAdminProduct(w http.ResponseWriter, r *http.Request) {
 		} else {
 			h.handleAdminReleasePatch(w, r, product, platform, channel, version)
 		}
+
+	case len(segs) == 4 && segs[1] == "releases":
+		if r.Method != http.MethodDelete {
+			h.methodNotAllowed(w, r, "DELETE")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminReleaseDelete(w, r, product, segs[2], segs[3])
+
+	case len(segs) == 3 && segs[1] == "token" && segs[2] == "rotate":
+		if r.Method != http.MethodPost {
+			h.methodNotAllowed(w, r, "POST")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminTokenRotate(w, r, product)
+
+	case len(segs) == 2 && segs[1] == "retention":
+		if r.Method != http.MethodGet && r.Method != http.MethodPut {
+			h.methodNotAllowed(w, r, "GET, PUT")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		if r.Method == http.MethodGet {
+			h.handleAdminRetentionGet(w, r, product)
+		} else {
+			h.handleAdminRetentionPut(w, r, product)
+		}
+
+	case len(segs) == 2 && segs[1] == "storage":
+		if r.Method != http.MethodGet {
+			h.methodNotAllowed(w, r, "GET")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminStorageGet(w, r, product)
+
+	case len(segs) == 2 && segs[1] == "cleanup":
+		if r.Method != http.MethodPost {
+			h.methodNotAllowed(w, r, "POST")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminCleanup(w, r, product)
+
+	case len(segs) == 2 && segs[1] == "sweep":
+		if r.Method != http.MethodPost {
+			h.methodNotAllowed(w, r, "POST")
+			return
+		}
+		if !h.requireAdmin(w, r) || !h.resolveAdminProduct(w, r, product) {
+			return
+		}
+		h.handleAdminSweep(w, r, product)
 
 	default:
 		h.writeAPIError(w, r, apiErr(http.StatusNotFound, "not_found", "unknown endpoint"))

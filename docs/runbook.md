@@ -264,6 +264,43 @@ by `deploy/openresty/app-dist.conf`; `/api/` allows all methods and Go
 validates each endpoint. Icons are served from `/p/<product>/assets/icon-*`
 with immutable caching.
 
+Products can come from `DIST_TOKENS` (`source: "env"`) or from the registry at
+`/srv/app-dist/products/<product>.json` (`source: "registry"`, mode 0600,
+hashes only). Registry tokens are shown once and take effect immediately:
+
+```bash
+# Add a product -> 201 {"product","token","profile"}; save the token now (shown only once)
+curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
+  -d '{"product":"newapp","name":"New App","tagline":"...","websiteURL":"https://example.com"}' \
+  "$BASE/api/v1/admin/products"
+# Rotate a registry product token -> old token stops working immediately
+curl -fsS -b "$JAR" -X POST "$BASE/api/v1/admin/products/newapp/token/rotate"
+# Env-managed products cannot be rotated here: 409 env_managed_product (edit DIST_TOKENS + restart)
+
+# Retention policy (defaults: keepVersions=5, keepDays=0=off, autoCleanup=true)
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/products/mytoken/retention"
+curl -fsS -b "$JAR" -X PUT -H 'Content-Type: application/json' \
+  -d '{"keepVersions":10,"keepDays":30,"autoCleanup":true}' \
+  "$BASE/api/v1/admin/products/mytoken/retention"
+# Storage usage, cleanup preview/execute, version deletion and orphan sweep
+curl -fsS -b "$JAR" "$BASE/api/v1/admin/products/mytoken/storage"
+curl -fsS -b "$JAR" -H 'Content-Type: application/json' -d '{"dryRun":true}' \
+  "$BASE/api/v1/admin/products/mytoken/cleanup"
+curl -fsS -b "$JAR" -H 'Content-Type: application/json' -d '{"dryRun":false}' \
+  "$BASE/api/v1/admin/products/mytoken/cleanup"
+curl -fsS -b "$JAR" -X DELETE "$BASE/api/v1/admin/products/mytoken/releases/mac/6.5.7"
+#   (version delete route: /releases/{platform}/{version}; latest versions -> 409 version_is_latest)
+curl -fsS -b "$JAR" -H 'Content-Type: application/json' -d '{"dryRun":true}' \
+  "$BASE/api/v1/admin/products/mytoken/sweep"
+```
+
+Automatic cleanup runs once at startup and after every publish for products
+with `autoCleanup=true`; versions outside the policy (newest `keepVersions`,
+within `keepDays` when enabled, or referenced by any channel's latest) are
+removed from `manifests/` and `files/`. Cleanup/deletion runs under the
+per-product lock, rejects symlinks/out-of-root paths, and never deletes a
+version referenced by any channel's `latest.json`.
+
 ## Health & logs
 
 ```bash
@@ -279,6 +316,16 @@ docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env
 
 ## Token rotation
 
+For registry products created in the console/API, rotate from the management
+console or `POST /api/v1/admin/products/{product}/token/rotate`: the new token
+is returned once, only its SHA-256 hash is stored in
+`/srv/app-dist/products/<product>.json`, and the old token stops working
+immediately (no restart needed). Update the CI secret (`DIST_PUBLISH_TOKEN`)
+with the new plaintext token.
+
+For env-managed products (`DIST_TOKENS`), the API returns
+`409 env_managed_product`; rotate through the environment instead:
+
 1. Generate new token + hash: `printf '%s' "$NEW_TOKEN" | sha256sum`.
 2. Update `DIST_TOKENS` in `/etc/app-dist/dist-publisher.env` (mode 600).
    Docker Compose: `deploy/dist-publisher.env`.
@@ -289,11 +336,20 @@ docker compose -f deploy/docker-compose.yml up -d --force-recreate   # after env
 
 ## Backup & rollback (summary)
 
-- Back up `/srv/app-dist/manifests`, `/srv/app-dist/profiles` and
-  `/srv/app-dist/public` daily (profiles hold product names/taglines/links and
-  icon references; uploaded icons live under `public/p/<product>/assets/`),
+- Back up `/srv/app-dist/manifests`, `/srv/app-dist/profiles`,
+  `/srv/app-dist/products` (registry token hashes, mode 600),
+  `/srv/app-dist/settings` (retention policies) and `/srv/app-dist/public`
+  daily (profiles hold product names/taglines/links and icon references;
+  uploaded icons live under `public/p/<product>/assets/`),
   `/srv/app-dist/files` periodically, and `/etc/app-dist/dist-publisher.env`
   root-only.
+- **Retention warning**: automatic cleanup (default on: keep newest 5 versions
+  plus any channel's latest; optional `keepDays`) deletes older version
+  manifests and installers from `/srv/app-dist/manifests` and
+  `/srv/app-dist/files` at startup and after every publish. Archive older
+  versions in your backup pipeline, or raise `keepVersions`/`keepDays` / set
+  `autoCleanup=false` via `PUT /api/v1/admin/products/{product}/retention`
+  before relying on old installers.
 - Deployment rollback: remove `app-dist.conf` from the OpenResty include dir,
   `openresty -t && openresty -s reload`, then `systemctl disable --now
   dist-publisher`; keep `/srv/app-dist` for inspection. Docker Compose:

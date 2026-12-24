@@ -16,18 +16,31 @@ import (
 
 // Authenticator maps token hashes to product IDs.
 type Authenticator struct {
-	entries []entry
+	entries []Entry
 }
 
-type entry struct {
-	product string
-	hash    [sha256.Size]byte
+// Entry binds a product ID to the SHA-256 hash of its bearer token.
+type Entry struct {
+	Product string
+	Hash    [sha256.Size]byte
 }
 
 // HashToken returns the lowercase hex SHA-256 of a bearer token.
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// ParseHash decodes a 64-character hex SHA-256 token hash into its raw bytes.
+// Uppercase hex is accepted and normalised.
+func ParseHash(s string) ([sha256.Size]byte, error) {
+	var h [sha256.Size]byte
+	raw, err := hex.DecodeString(s)
+	if err != nil || len(raw) != sha256.Size {
+		return h, errors.New("token hash must be 64 hex characters")
+	}
+	copy(h[:], raw)
+	return h, nil
 }
 
 // New builds an Authenticator from a product -> SHA-256 hex map.
@@ -41,43 +54,84 @@ func New(tokens map[string]string) (*Authenticator, error) {
 	}
 	sort.Strings(products)
 
-	a := &Authenticator{}
-	seen := make(map[[sha256.Size]byte]string, len(tokens))
+	entries := make([]Entry, 0, len(products))
 	for _, p := range products {
-		raw, err := hex.DecodeString(tokens[p])
-		if err != nil || len(raw) != sha256.Size {
+		h, err := ParseHash(tokens[p])
+		if err != nil {
 			return nil, fmt.Errorf("token hash for product %q must be 64 hex characters", p)
 		}
-		var h [sha256.Size]byte
-		copy(h[:], raw)
-		if other, dup := seen[h]; dup {
-			return nil, fmt.Errorf("products %q and %q share the same token hash", other, p)
-		}
-		seen[h] = p
-		a.entries = append(a.entries, entry{product: p, hash: h})
+		entries = append(entries, Entry{Product: p, Hash: h})
 	}
-	return a, nil
+	return NewEntries(entries)
+}
+
+// NewEntries builds an Authenticator from pre-parsed entries. Product IDs and
+// token hashes must be unique; an empty list is rejected so callers cannot
+// accidentally configure a server that accepts no tokens.
+func NewEntries(entries []Entry) (*Authenticator, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("no product tokens configured")
+	}
+	sorted := append([]Entry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Product < sorted[j].Product })
+	seenProduct := make(map[string]string, len(sorted))
+	seenHash := make(map[[sha256.Size]byte]string, len(sorted))
+	for _, e := range sorted {
+		if e.Product == "" {
+			return nil, errors.New("token entry has an empty product ID")
+		}
+		if other, dup := seenProduct[e.Product]; dup {
+			return nil, fmt.Errorf("product %q is listed more than once in token entries (also %q)", e.Product, other)
+		}
+		seenProduct[e.Product] = e.Product
+		if other, dup := seenHash[e.Hash]; dup {
+			return nil, fmt.Errorf("products %q and %q share the same token hash", other, e.Product)
+		}
+		seenHash[e.Hash] = e.Product
+	}
+	return &Authenticator{entries: sorted}, nil
+}
+
+// Entries returns a copy of the authenticator's product/hash entries.
+func (a *Authenticator) Entries() []Entry {
+	if a == nil {
+		return nil
+	}
+	return append([]Entry(nil), a.entries...)
 }
 
 // Authenticate checks a bearer token against every configured product hash
 // using constant-time comparison. It returns the product bound to the token,
 // or ok=false when the token is not valid for any product.
 func (a *Authenticator) Authenticate(token string) (product string, ok bool) {
-	if a == nil || token == "" {
+	if a == nil {
+		return "", false
+	}
+	return AuthenticateEntries(token, a.entries)
+}
+
+// AuthenticateEntries checks token against an explicit list of product/hash
+// entries. Every entry is compared in constant time without early exit
+// (branch-free accumulation) so timing does not reveal which product matched
+// or where the comparison failed. It succeeds only when exactly one entry
+// matches.
+func AuthenticateEntries(token string, entries []Entry) (product string, ok bool) {
+	if token == "" || len(entries) == 0 {
 		return "", false
 	}
 	sum := sha256.Sum256([]byte(token))
 	var matched string
-	var found int
-	for _, e := range a.entries {
-		eq := subtle.ConstantTimeCompare(sum[:], e.hash[:])
-		// Branch-free accumulation: record the match without early exit.
+	// Branch-free accumulation: record the match without early exit and count
+	// matches so callers only get a product when exactly one entry matched.
+	hits := 0
+	for _, e := range entries {
+		eq := subtle.ConstantTimeCompare(sum[:], e.Hash[:])
+		hits += eq
 		if eq == 1 {
-			matched = e.product
+			matched = e.Product
 		}
-		found |= eq
 	}
-	if found != 1 {
+	if hits != 1 {
 		return "", false
 	}
 	return matched, true

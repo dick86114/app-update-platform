@@ -118,6 +118,13 @@ func TestConcurrentSameVersionPublishes(t *testing.T) {
 func TestConcurrentDifferentVersions(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.svc.now = func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) }
+	// Disable automatic retention cleanup so all 10 versions remain on disk
+	// for the concurrency assertions below.
+	keep := 100
+	auto := false
+	if _, err := env.svc.SaveRetention("mytoken", RetentionInput{KeepVersions: &keep, AutoCleanup: &auto}); err != nil {
+		t.Fatalf("disable auto cleanup: %v", err)
+	}
 
 	const n = 10
 	payloads := make(map[string][]byte, n)

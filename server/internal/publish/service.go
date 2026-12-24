@@ -52,11 +52,24 @@ type PublishResult struct {
 // rollback operations.
 type Service struct {
 	cfg      config.Config
-	auth     *auth.Authenticator
 	profiles *profile.Store
 	log      *slog.Logger
 	locks    *keyedMutex
 	now      func() time.Time
+
+	// envEntries holds the DIST_TOKENS product/token bindings (immutable).
+	envEntries []auth.Entry
+
+	// registry holds products registered through the management API, keyed
+	// by product ID. Persisted records live in <DataDir>/products/<product>.json.
+	registryMu sync.RWMutex
+	registry   map[string]productRecord
+
+	// tokenEntries is the snapshot of every effective token binding (env +
+	// registry) used for constant-time authentication. Rebuilt whenever the
+	// registry changes so new/rotated tokens take effect immediately.
+	tokenMu      sync.RWMutex
+	tokenEntries []auth.Entry
 }
 
 // NewService validates cfg, prepares the data directory layout and returns a
@@ -82,26 +95,36 @@ func NewService(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	profiles := profile.NewStore(cfg.DataDir)
 	profiles.SetClock(time.Now)
 	s := &Service{
-		cfg:      cfg,
-		auth:     authn,
-		profiles: profiles,
-		log:      logger,
-		locks:    newKeyedMutex(),
-		now:      time.Now,
+		cfg:        cfg,
+		profiles:   profiles,
+		log:        logger,
+		locks:      newKeyedMutex(),
+		now:        time.Now,
+		envEntries: authn.Entries(),
+		registry:   make(map[string]productRecord),
 	}
 	if err := s.ensureLayout(); err != nil {
 		return nil, err
 	}
+	s.loadRegistry()
+	s.registryMu.Lock()
+	s.rebuildTokenEntriesLocked()
+	s.registryMu.Unlock()
 	s.backfillHistories()
+	s.runStartupCleanup()
 	return s, nil
 }
 
 // Config returns the effective configuration.
 func (s *Service) Config() config.Config { return s.cfg }
 
-// AuthenticateToken resolves a bearer token to its product.
+// AuthenticateToken resolves a bearer token to its product, considering both
+// DIST_TOKENS env products and registry products.
 func (s *Service) AuthenticateToken(token string) (string, bool) {
-	return s.auth.Authenticate(token)
+	s.tokenMu.RLock()
+	entries := s.tokenEntries
+	s.tokenMu.RUnlock()
+	return auth.AuthenticateEntries(token, entries)
 }
 
 // BaseURLForRequest returns the configured public base URL or derives one
@@ -135,6 +158,8 @@ func (s *Service) ensureLayout() error {
 		{filepath.Join(dataDir, "files"), 0o755},
 		{filepath.Join(dataDir, "manifests"), 0o755},
 		{filepath.Join(dataDir, "profiles"), 0o755},
+		{filepath.Join(dataDir, "products"), 0o700},
+		{filepath.Join(dataDir, "settings"), 0o700},
 		{filepath.Join(dataDir, "public"), 0o755},
 		{filepath.Join(dataDir, "public", "p"), 0o755},
 		{filepath.Join(dataDir, "tmp"), 0o700},
@@ -290,6 +315,7 @@ func (s *Service) Publish(in PublishInput) (PublishResult, error) {
 			if err := s.commit(v, m, in.Assets, in.BaseURL, v.AllowReplace); err != nil {
 				return zero, err
 			}
+			s.autoCleanupAfterPublishLocked(v.Product, in.BaseURL)
 			return s.result(200, m, in.BaseURL, v.Historical), nil
 		}
 		if !v.AllowReplace {
@@ -304,6 +330,7 @@ func (s *Service) Publish(in PublishInput) (PublishResult, error) {
 		if err := s.commit(v, candidate, in.Assets, in.BaseURL, true); err != nil {
 			return zero, err
 		}
+		s.autoCleanupAfterPublishLocked(v.Product, in.BaseURL)
 		return s.result(201, candidate, in.BaseURL, v.Historical), nil
 	}
 
@@ -316,6 +343,7 @@ func (s *Service) Publish(in PublishInput) (PublishResult, error) {
 	if err := s.commit(v, candidate, in.Assets, in.BaseURL, v.AllowReplace); err != nil {
 		return zero, err
 	}
+	s.autoCleanupAfterPublishLocked(v.Product, in.BaseURL)
 	return s.result(201, candidate, in.BaseURL, v.Historical), nil
 }
 

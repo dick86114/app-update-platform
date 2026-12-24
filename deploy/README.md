@@ -38,7 +38,7 @@ Internet ──HTTPS──▶ OpenResty (443, server_name download.<main-domain>
                      ├─ /admin       → proxy_pass http://127.0.0.1:8081  (management SPA, DIST_ADMIN_STATIC_DIR)
                      └─ /            → 302 /p/<first-product>/
                                     dist-publisher (127.0.0.1:8081, user appdist)
-                                      └─ writes /srv/app-dist/{files,manifests,profiles,public,tmp}
+                                      └─ writes /srv/app-dist/{files,manifests,profiles,products,settings,public,tmp}
 ```
 
 The Go service is only reachable on loopback. Only 80/443 are exposed in the
@@ -115,7 +115,7 @@ sudo useradd --system --home-dir /srv/app-dist --shell /usr/sbin/nologin appdist
 # Data root: world-readable static output, writable only by appdist
 sudo install -d -m 755 -o appdist -g appdist /srv/app-dist
 sudo install -d -m 755 -o appdist -g appdist /srv/app-dist/files /srv/app-dist/manifests /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
-sudo install -d -m 700 -o appdist -g appdist /srv/app-dist/tmp
+sudo install -d -m 700 -o appdist -g appdist /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings
 
 # Config directory and env file (root-owned, mode 600; systemd reads it as root)
 sudo install -d -m 755 /etc/app-dist
@@ -182,19 +182,21 @@ The systemd deployment remains supported; pick one or the other per host.
 ### 4.1.1 Prepare directories and configuration
 
 The container runs as UID/GID `10001` and writes under `/srv/app-dist`
-(`files/`, `manifests/`, `public/`, `tmp/`). `deploy/docker-compose.yml`
+(`files/`, `manifests/`, `profiles/`, `products/`, `settings/`, `public/`,
+`tmp/`). `deploy/docker-compose.yml`
 bind-mounts host `/srv/app-dist` there by default; override the host path with
 `DIST_HOST_DATA_DIR=/path` (shell environment or `deploy/.env`).
 
 ```bash
 # Data root owned by the container user. dist-publisher creates and chmods
-# the subdirectories on startup (dirs 0755; tmp 0700; output files are written
-# with explicit 0644), so pre-creating them is optional but makes ownership
-# explicit and is required if you want OpenResty to read them right away.
+# the subdirectories on startup (dirs 0755; tmp/products/settings 0700; output
+# files are written with explicit 0644, product registry records 0600), so
+# pre-creating them is optional but makes ownership explicit and is required if
+# you want OpenResty to read them right away.
 sudo install -d -m 755 -o 10001 -g 10001 \
   /srv/app-dist /srv/app-dist/files /srv/app-dist/manifests \
   /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
-sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp
+sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp /srv/app-dist/products /srv/app-dist/settings
 # Equivalent, if the directory already exists (e.g. migrating from systemd):
 #   sudo chown -R 10001:10001 /srv/app-dist
 
@@ -873,20 +875,32 @@ Back up these paths regularly (suggested location `/var/backups/app-dist/`):
 
 | Path | Why | Suggested method |
 | --- | --- | --- |
-| `/srv/app-dist/manifests/` | Pointers + version metadata (small, critical) | daily `tar -czf` |
+| `/srv/app-dist/manifests/` | Pointers + version metadata (small, critical; older versions beyond retention are auto-cleaned) | daily `tar -czf` |
 | `/srv/app-dist/profiles/` | Product profile (name, tagline, links, icon URL) | daily `tar -czf` |
+| `/srv/app-dist/products/` | Product registry for products added in the admin console/API (token hashes only, mode 600) | daily `tar -czf` |
+| `/srv/app-dist/settings/` | Retention policy per product (`keepVersions`, `keepDays`, `autoCleanup`) | daily `tar -czf` |
 | `/srv/app-dist/public/` | Landing pages + uploaded icons under `public/p/<product>/assets/` (landing pages are regenerated on changes; icons are content-addressed uploads) | daily `tar -czf` |
-| `/srv/app-dist/files/` | Installer artifacts (large) | periodic `rsync -a` to object storage / another disk |
+| `/srv/app-dist/files/` | Installer artifacts (large; auto-cleaned per retention policy) | periodic `rsync -a` to object storage / another disk |
 | `/etc/app-dist/dist-publisher.env` | Token hashes + config (contains no plaintext tokens) | root-only backup, mode 600 |
 | `/etc/systemd/system/dist-publisher.service` | Unit file | config backup |
 | OpenResty conf dir (or `app-dist.conf`) | Proxy/static config | config backup |
+
+> **Retention warning:** automatic cleanup is on by default (`keepVersions=5`,
+> `keepDays=0`, `autoCleanup=true`) and runs at service startup and after every
+> publish. Versions beyond the newest N (or outside `keepDays`, and never any
+> channel's `latest.json`) are removed from `manifests/` and `files/`. If you
+> need older installers for rollback/archive, raise `keepVersions`/`keepDays` or
+> set `autoCleanup=false` via `PUT /api/v1/admin/products/{product}/retention`
+> (stored in `/srv/app-dist/settings/`), and archive `/srv/app-dist/files/` on a
+> schedule. `POST /api/v1/admin/products/{product}/sweep` can remove
+> unreferenced installer directories; preview it with `{"dryRun":true}` first.
 
 Example (adjust paths/retention):
 
 ```bash
 sudo install -d -m 700 /var/backups/app-dist
 STAMP="$(date +%Y%m%d-%H%M%S)"
-sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles public
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles products settings public
 sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C /etc/app-dist dist-publisher.env /etc/systemd/system/dist-publisher.service
 # Large artifacts (optional, off-box preferred):
 # rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/
@@ -930,6 +944,17 @@ For a Docker Compose deployment the service step is
 
 ## 9. Token rotation
 
+- **Registry products** (created in the admin console / `POST
+  /api/v1/admin/products`): call `POST
+  /api/v1/admin/products/{product}/token/rotate` (console or curl). The new
+  plaintext token is returned once, `/srv/app-dist/products/<product>.json` is
+  atomically updated with its SHA-256 hash, and the old token stops working
+  immediately without a restart. Update the GitHub secret
+  (`DIST_PUBLISH_TOKEN`) and verify a publish succeeds while the old token gets
+  `401`.
+- **Env-managed products** (`DIST_TOKENS`): rotation through the API returns
+  `409 env_managed_product`. Rotate through the environment instead:
+
 1. Generate a new token and SHA-256 hash (section 4).
 2. Update `DIST_TOKENS` in `/etc/app-dist/dist-publisher.env` (root-only, 600).
 3. `sudo systemctl restart dist-publisher` (brief loopback-only interruption).
@@ -951,10 +976,17 @@ For a Docker Compose deployment the service step is
   Docker network, reach `dist-publisher:8081` via that network only — never
   publish 8081 on `0.0.0.0`.
 - Keep `/etc/app-dist/dist-publisher.env` mode 600, owner root.
-- Keep `/srv/app-dist/tmp` mode 700 and owned by `appdist`.
+- Keep `/srv/app-dist/tmp` mode 700 and owned by `appdist`;
+  `/srv/app-dist/products` (token hashes, 0600 files) and
+  `/srv/app-dist/settings` should also be mode 700 owned by `appdist`/`10001`
+  (the service creates them 0700 on startup).
 - `/srv/app-dist/{files,manifests,public}` must be readable by the OpenResty
   worker user (dirs 755, files 644 — the service sets file modes explicitly and
   the unit uses `UMask=0022`).
+- Cleanup/deletion endpoints refuse symbolic links and paths escaping the data
+  root, never delete a version referenced by any channel's `latest.json`, and
+  run under the per-product lock; keep `/srv/app-dist` writable only by the
+  service user.
 - Management console: keep `DIST_ADMIN_TOKEN_SHA256` (hash only) in the
   600-mode env file; never put the plaintext admin password in the repository
   or env file. Admin sessions are `HttpOnly; SameSite=Strict` (and `Secure`
