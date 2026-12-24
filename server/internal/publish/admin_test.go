@@ -263,6 +263,14 @@ func TestAdminNotConfigured(t *testing.T) {
 		{http.MethodPatch, "/api/v1/admin/products/mytoken/releases/mac/stable/1.0.0", `{}`},
 		{http.MethodPost, "/api/v1/admin/products/mytoken/rollback", `{}`},
 		{http.MethodPost, "/api/v1/admin/products/mytoken/publish", ""},
+		{http.MethodPost, "/api/v1/admin/products", `{"product":"newapp"}`},
+		{http.MethodPost, "/api/v1/admin/products/mytoken/token/rotate", ""},
+		{http.MethodGet, "/api/v1/admin/products/mytoken/retention", ""},
+		{http.MethodPut, "/api/v1/admin/products/mytoken/retention", `{}`},
+		{http.MethodGet, "/api/v1/admin/products/mytoken/storage", ""},
+		{http.MethodPost, "/api/v1/admin/products/mytoken/cleanup", `{}`},
+		{http.MethodPost, "/api/v1/admin/products/mytoken/sweep", `{}`},
+		{http.MethodDelete, "/api/v1/admin/products/mytoken/releases/mac/1.0.0", ""},
 		{http.MethodGet, "/api/v1/admin/unknown", ""},
 	} {
 		res := env.apiReq(t, tc.method, tc.path, strings.NewReader(tc.body), "application/json", nil, nil)
@@ -539,9 +547,9 @@ func TestAdminMethodAndRouteErrors(t *testing.T) {
 	env := adminEnv(t, nil)
 	cookie := env.mustLogin(t)
 
-	res := env.apiJSON(t, http.MethodPost, "/api/v1/admin/products", map[string]string{}, []*http.Cookie{cookie})
+	res := env.apiJSON(t, http.MethodPut, "/api/v1/admin/products", map[string]string{}, []*http.Cookie{cookie})
 	expectError(t, res.status, res.body, http.StatusMethodNotAllowed, "method_not_allowed")
-	if allow := res.header.Get("Allow"); allow != "GET" {
+	if allow := res.header.Get("Allow"); allow != "GET, POST" {
 		t.Errorf("products Allow = %q", allow)
 	}
 	res = env.apiJSON(t, http.MethodGet, "/api/v1/admin/logout", nil, []*http.Cookie{cookie})
@@ -560,7 +568,11 @@ func TestAdminMethodAndRouteErrors(t *testing.T) {
 	res = env.apiJSON(t, http.MethodGet, "/api/v1/admin/products/mytoken/unknown", nil, []*http.Cookie{cookie})
 	expectError(t, res.status, res.body, http.StatusNotFound, "not_found")
 	res = env.apiJSON(t, http.MethodGet, "/api/v1/admin/products/mytoken/releases/mac/stable", nil, []*http.Cookie{cookie})
-	expectError(t, res.status, res.body, http.StatusNotFound, "not_found")
+	// Four segments under releases/ is the version delete route (DELETE only).
+	expectError(t, res.status, res.body, http.StatusMethodNotAllowed, "method_not_allowed")
+	if allow := res.header.Get("Allow"); allow != "DELETE" {
+		t.Errorf("release delete Allow = %q", allow)
+	}
 
 	// Wrong methods on product sub-routes.
 	for _, tc := range []struct {
