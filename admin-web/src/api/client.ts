@@ -1,5 +1,26 @@
 import { ApiError } from './errors';
 import type {
+  AnalyticsActiveInstalls,
+  AnalyticsAdoption,
+  AnalyticsAdoptionDaily,
+  AnalyticsArchSegment,
+  AnalyticsCheckRow,
+  AnalyticsCohort,
+  AnalyticsDailyPoint,
+  AnalyticsDownloadRow,
+  AnalyticsLocaleSegment,
+  AnalyticsOSVersionSegment,
+  AnalyticsPlatformShare,
+  AnalyticsReleaseAdoption,
+  AnalyticsResponse,
+  AnalyticsRetention,
+  AnalyticsRetentionWindow,
+  AnalyticsStaleVersion,
+  AnalyticsTotals,
+  AnalyticsUpdateEvent,
+  AnalyticsUpdateFrequencyPoint,
+  AnalyticsUpdateFunnel,
+  AnalyticsVersionDistribution,
   CleanupCandidate,
   CleanupResult,
   CleanupSkipped,
@@ -406,6 +427,300 @@ export async function rollbackRelease(
     json: input,
   });
   return resolveReleaseMutation(data);
+}
+
+const ANALYTICS_SAMPLE_NOTE =
+  '活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数';
+
+function asFiniteNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asBoolean(value: unknown): boolean {
+  return value === true;
+}
+
+function asRecords(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => asRecord(item) !== null)
+    : [];
+}
+
+function normalizeRetentionWindow(value: unknown): AnalyticsRetentionWindow {
+  const rec = asRecord(value);
+  if (!rec) return { eligible: 0, retained: 0, rate: 0 };
+  return {
+    eligible: asFiniteNumber(rec.eligible),
+    retained: asFiniteNumber(rec.retained),
+    rate: asFiniteNumber(rec.rate),
+  };
+}
+
+/**
+ * Normalize the analytics payload tolerantly: every contract field defaults to
+ * its zero value, so empty or partial server data never crashes the dashboard.
+ */
+function resolveAnalytics(data: unknown, product: string, days: number): AnalyticsResponse {
+  const rec = asRecord(data);
+  if (!rec) throw new ApiError(200, 'invalid_response', '服务端未返回统计数据');
+
+  const totalsRec = asRecord(rec.totals);
+  const activeRec = asRecord(totalsRec?.activeInstalls);
+  const activeInstalls: AnalyticsActiveInstalls = {
+    '1d': asFiniteNumber(activeRec?.['1d']),
+    '7d': asFiniteNumber(activeRec?.['7d']),
+    '30d': asFiniteNumber(activeRec?.['30d']),
+  };
+  const totals: AnalyticsTotals = {
+    activeInstalls,
+    stickinessDauMau: asFiniteNumber(totalsRec?.stickinessDauMau),
+    knownInstalls: asFiniteNumber(totalsRec?.knownInstalls),
+    newInstalls: asFiniteNumber(totalsRec?.newInstalls),
+    returningInstalls: asFiniteNumber(totalsRec?.returningInstalls),
+    inactiveInstalls30d: asFiniteNumber(totalsRec?.inactiveInstalls30d),
+    updates: asFiniteNumber(totalsRec?.updates),
+    downloads: asFiniteNumber(totalsRec?.downloads),
+    checks: asFiniteNumber(totalsRec?.checks),
+    updatesPerActive: asFiniteNumber(totalsRec?.updatesPerActive),
+  };
+
+  const latestVersions: Record<string, string> = {};
+  const latestRec = asRecord(rec.latestVersions);
+  if (latestRec) {
+    for (const [key, value] of Object.entries(latestRec)) {
+      if (typeof value === 'string') latestVersions[key] = value;
+    }
+  }
+
+  const daily: AnalyticsDailyPoint[] = asRecords(rec.daily)
+    .filter((item) => typeof item.date === 'string')
+    .map((item) => {
+      const byPlatform: Record<string, number> = {};
+      const byRec = asRecord(item.byPlatform);
+      if (byRec) {
+        for (const [key, value] of Object.entries(byRec)) {
+          byPlatform[key] = asFiniteNumber(value);
+        }
+      }
+      return {
+        date: asString(item.date),
+        active: asFiniteNumber(item.active),
+        byPlatform,
+        newInstalls: asFiniteNumber(item.newInstalls),
+        updates: asFiniteNumber(item.updates),
+        downloads: asFiniteNumber(item.downloads),
+        checks: asFiniteNumber(item.checks),
+      };
+    });
+
+  const platforms: AnalyticsPlatformShare[] = asRecords(rec.platforms)
+    .filter((item) => typeof item.platform === 'string')
+    .map((item) => ({
+      platform: asString(item.platform),
+      activeInstalls: asFiniteNumber(item.activeInstalls),
+      share: asFiniteNumber(item.share),
+    }));
+
+  const segmentsRec = asRecord(rec.segments);
+  const archs: AnalyticsArchSegment[] = asRecords(segmentsRec?.archs)
+    .filter((item) => typeof item.platform === 'string' && typeof item.arch === 'string')
+    .map((item) => ({
+      platform: asString(item.platform),
+      arch: asString(item.arch),
+      installs: asFiniteNumber(item.installs),
+      share: asFiniteNumber(item.share),
+    }));
+  const osVersions: AnalyticsOSVersionSegment[] = asRecords(segmentsRec?.osVersions)
+    .filter((item) => typeof item.platform === 'string' && typeof item.osVersion === 'string')
+    .map((item) => ({
+      platform: asString(item.platform),
+      osVersion: asString(item.osVersion),
+      installs: asFiniteNumber(item.installs),
+      share: asFiniteNumber(item.share),
+    }));
+  const locales: AnalyticsLocaleSegment[] = asRecords(segmentsRec?.locales)
+    .filter((item) => typeof item.locale === 'string')
+    .map((item) => ({
+      locale: asString(item.locale),
+      installs: asFiniteNumber(item.installs),
+      share: asFiniteNumber(item.share),
+    }));
+
+  const versionDistribution: AnalyticsVersionDistribution[] = asRecords(rec.versionDistribution)
+    .filter((item) => typeof item.version === 'string' && typeof item.platform === 'string')
+    .map((item) => ({
+      version: asString(item.version),
+      platform: asString(item.platform),
+      installs: asFiniteNumber(item.installs),
+      share: asFiniteNumber(item.share),
+      isLatest: asBoolean(item.isLatest),
+      outdated: asBoolean(item.outdated),
+    }));
+
+  const adoption: AnalyticsAdoption[] = asRecords(rec.adoption)
+    .filter((item) => typeof item.version === 'string' && typeof item.platform === 'string')
+    .map((item) => {
+      const dailyInstalls: AnalyticsAdoptionDaily[] = asRecords(item.dailyInstalls)
+        .filter((entry) => typeof entry.date === 'string')
+        .map((entry) => ({
+          date: asString(entry.date),
+          installs: asFiniteNumber(entry.installs),
+          share: asFiniteNumber(entry.share),
+        }));
+      return {
+        version: asString(item.version),
+        platform: asString(item.platform),
+        publishedAt: asString(item.publishedAt),
+        daysSinceRelease: asFiniteNumber(item.daysSinceRelease),
+        installs: asFiniteNumber(item.installs),
+        shareOfActive: asFiniteNumber(item.shareOfActive),
+        share24h: asFiniteNumber(item.share24h),
+        share7d: asFiniteNumber(item.share7d),
+        dailyInstalls,
+      };
+    });
+
+  const stale: AnalyticsStaleVersion[] = asRecords(rec.stale)
+    .filter((item) => typeof item.version === 'string' && typeof item.platform === 'string')
+    .map((item) => ({
+      version: asString(item.version),
+      platform: asString(item.platform),
+      installs: asFiniteNumber(item.installs),
+      share: asFiniteNumber(item.share),
+      versionsBehind: asFiniteNumber(item.versionsBehind),
+      releasedAt: asString(item.releasedAt),
+      daysSinceRelease: asFiniteNumber(item.daysSinceRelease),
+    }));
+
+  const updateEvents: AnalyticsUpdateEvent[] = asRecords(rec.updateEvents)
+    .filter(
+      (item) =>
+        typeof item.from === 'string' &&
+        typeof item.to === 'string' &&
+        typeof item.platform === 'string',
+    )
+    .map((item) => ({
+      from: asString(item.from),
+      to: asString(item.to),
+      platform: asString(item.platform),
+      count: asFiniteNumber(item.count),
+    }));
+
+  const updateFrequency: AnalyticsUpdateFrequencyPoint[] = asRecords(rec.updateFrequency)
+    .filter((item) => typeof item.date === 'string')
+    .map((item) => ({
+      date: asString(item.date),
+      updates: asFiniteNumber(item.updates),
+      updatesPerActive: asFiniteNumber(item.updatesPerActive),
+    }));
+
+  const adoptionRec = asRecord(rec.releaseAdoption);
+  const releaseAdoption: AnalyticsReleaseAdoption = {
+    p50Hours: asNullableNumber(adoptionRec?.p50Hours),
+    p75Hours: asNullableNumber(adoptionRec?.p75Hours),
+    p90Hours: asNullableNumber(adoptionRec?.p90Hours),
+  };
+
+  const funnelRec = asRecord(rec.updateFunnel);
+  const updateFunnel: AnalyticsUpdateFunnel = {
+    checks: asFiniteNumber(funnelRec?.checks),
+    downloads: asFiniteNumber(funnelRec?.downloads),
+    updatedDevices: asFiniteNumber(funnelRec?.updatedDevices),
+    firstLaunchNewVersion: asFiniteNumber(funnelRec?.firstLaunchNewVersion),
+  };
+
+  const retentionRec = asRecord(rec.retention);
+  const cohorts: AnalyticsCohort[] = asRecords(retentionRec?.cohorts)
+    .filter((item) => typeof item.cohortDate === 'string')
+    .map((item) => {
+      const d14Raw = asRecord(item.d14);
+      const cohort: AnalyticsCohort = {
+        cohortDate: asString(item.cohortDate),
+        newInstalls: asFiniteNumber(item.newInstalls),
+        d1: normalizeRetentionWindow(item.d1),
+        d7: normalizeRetentionWindow(item.d7),
+        d30: normalizeRetentionWindow(item.d30),
+      };
+      if (d14Raw) cohort.d14 = normalizeRetentionWindow(d14Raw);
+      return cohort;
+    });
+  const retention: AnalyticsRetention = {
+    cohorts,
+    d1Rate: asFiniteNumber(retentionRec?.d1Rate),
+    d7Rate: asFiniteNumber(retentionRec?.d7Rate),
+    d30Rate: asFiniteNumber(retentionRec?.d30Rate),
+    ...(typeof retentionRec?.d14Rate === 'number'
+      ? { d14Rate: asFiniteNumber(retentionRec.d14Rate) }
+      : {}),
+  };
+
+  const downloads: AnalyticsDownloadRow[] = asRecords(rec.downloads)
+    .filter((item) => typeof item.version === 'string' && typeof item.platform === 'string')
+    .map((item) => ({
+      version: asString(item.version),
+      platform: asString(item.platform),
+      filename: asString(item.filename),
+      count: asFiniteNumber(item.count),
+      web: asFiniteNumber(item.web),
+      app: asFiniteNumber(item.app),
+      lastDownloadedAt: asString(item.lastDownloadedAt),
+    }));
+
+  const checks: AnalyticsCheckRow[] = asRecords(rec.checks)
+    .filter((item) => typeof item.version === 'string' && typeof item.platform === 'string')
+    .map((item) => ({
+      version: asString(item.version),
+      platform: asString(item.platform),
+      count: asFiniteNumber(item.count),
+    }));
+
+  const telemetryRec = asRecord(rec.telemetry);
+  const telemetry = {
+    installsKnown: asFiniteNumber(telemetryRec?.installsKnown),
+    lastHeartbeatAt:
+      typeof telemetryRec?.lastHeartbeatAt === 'string' ? telemetryRec.lastHeartbeatAt : null,
+  };
+
+  return {
+    product: asString(rec.product, product),
+    generatedAt: asString(rec.generatedAt),
+    days: asFiniteNumber(rec.days) > 0 ? asFiniteNumber(rec.days) : days,
+    latestVersions,
+    sampleNote: asString(rec.sampleNote, ANALYTICS_SAMPLE_NOTE),
+    totals,
+    daily,
+    platforms,
+    segments: { archs, osVersions, locales },
+    versionDistribution,
+    adoption,
+    stale,
+    updateEvents,
+    updateFrequency,
+    releaseAdoption,
+    updateFunnel,
+    retention,
+    downloads,
+    checks,
+    telemetry,
+  };
+}
+
+export async function getAnalytics(
+  product: string,
+  days: number = 30,
+): Promise<AnalyticsResponse> {
+  const data = await request<unknown>(
+    `/products/${encodeURIComponent(product)}/analytics?days=${encodeURIComponent(String(days))}`,
+  );
+  return resolveAnalytics(data, product, days);
 }
 
 export async function getStorage(product: string): Promise<StorageResponse> {

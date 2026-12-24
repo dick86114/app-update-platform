@@ -88,6 +88,7 @@ const CODE_MESSAGES: Record<string, string> = {
   icon_too_large: '图标文件超过 512 KiB 上限。',
   empty_icon: '图标文件为空。',
   invalid_image: '图标图片无法解析，请更换 PNG / JPEG 文件。',
+  invalid_days: '统计范围不合法：请选择 7/30/90/180 天（服务端支持 1–365 天）。',
 };
 
 /** Turn any thrown value into a readable Simplified Chinese message. */

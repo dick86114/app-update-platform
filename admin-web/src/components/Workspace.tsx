@@ -13,6 +13,7 @@ import {
 } from '../lib/format';
 import type { ThemeMode } from '../lib/theme';
 import { compareSemver } from '../lib/validation';
+import { AnalyticsView } from './AnalyticsView';
 import { BrandMark, IconLayers, IconUpload } from './Icons';
 import { Inspector } from './Inspector';
 import { CreateProductModal } from './CreateProductModal';
@@ -347,12 +348,18 @@ export function Workspace({
               products={products}
               product={activeSummary}
               host={host}
-              context={view === 'storage' ? '存储与清理' : '版本与发布'}
+              context={
+                view === 'storage' ? '存储与清理' : view === 'analytics' ? '数据统计' : '版本与发布'
+              }
               onSwitchProduct={(pid) => void switchProduct(pid)}
               onOpenProductModal={() => setModal('product')}
               onOpenCreateProduct={() => setModal('create-product')}
             />
-            <div className={`shell ${view === 'storage' ? 'shell-storage' : ''}`}>
+            <div
+              className={`shell ${
+                view === 'storage' ? 'shell-storage' : view === 'analytics' ? 'shell-analytics' : ''
+              }`}
+            >
               <Sidebar
                 profile={displayProfile}
                 productId={activeProductId}
@@ -378,6 +385,13 @@ export function Workspace({
                   releases={currentReleases}
                   showToast={showToast}
                   onChanged={() => refresh()}
+                />
+              ) : view === 'analytics' ? (
+                <AnalyticsView
+                  key={activeProductId}
+                  productId={activeProductId}
+                  productName={displayProfile?.name || activeProductId}
+                  showToast={showToast}
                 />
               ) : (
                 <>

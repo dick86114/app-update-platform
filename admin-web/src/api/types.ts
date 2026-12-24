@@ -251,3 +251,198 @@ export interface SweepResult {
   freedBytes: number;
   skipped?: CleanupSkipped[];
 }
+
+/* ---- Usage analytics (plan §2.1 GET /products/{product}/analytics?days=N) ---- */
+
+export interface AnalyticsActiveInstalls {
+  '1d': number;
+  '7d': number;
+  '30d': number;
+}
+
+export interface AnalyticsTotals {
+  activeInstalls: AnalyticsActiveInstalls;
+  stickinessDauMau: number;
+  knownInstalls: number;
+  newInstalls: number;
+  returningInstalls: number;
+  inactiveInstalls30d: number;
+  updates: number;
+  downloads: number;
+  checks: number;
+  updatesPerActive: number;
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  active: number;
+  byPlatform: Record<string, number>;
+  newInstalls: number;
+  updates: number;
+  downloads: number;
+  checks: number;
+}
+
+export interface AnalyticsPlatformShare {
+  platform: string;
+  activeInstalls: number;
+  share: number;
+}
+
+export interface AnalyticsArchSegment {
+  platform: string;
+  arch: string;
+  installs: number;
+  share: number;
+}
+
+export interface AnalyticsOSVersionSegment {
+  platform: string;
+  osVersion: string;
+  installs: number;
+  share: number;
+}
+
+export interface AnalyticsLocaleSegment {
+  locale: string;
+  installs: number;
+  share: number;
+}
+
+export interface AnalyticsSegments {
+  archs: AnalyticsArchSegment[];
+  osVersions: AnalyticsOSVersionSegment[];
+  locales: AnalyticsLocaleSegment[];
+}
+
+export interface AnalyticsVersionDistribution {
+  version: string;
+  platform: string;
+  installs: number;
+  share: number;
+  isLatest: boolean;
+  outdated: boolean;
+}
+
+export interface AnalyticsAdoptionDaily {
+  date: string;
+  installs: number;
+  share: number;
+}
+
+export interface AnalyticsAdoption {
+  version: string;
+  platform: string;
+  publishedAt: string;
+  daysSinceRelease: number;
+  installs: number;
+  shareOfActive: number;
+  share24h: number;
+  share7d: number;
+  dailyInstalls: AnalyticsAdoptionDaily[];
+}
+
+export interface AnalyticsStaleVersion {
+  version: string;
+  platform: string;
+  installs: number;
+  share: number;
+  versionsBehind: number;
+  releasedAt: string;
+  daysSinceRelease: number;
+}
+
+export interface AnalyticsUpdateEvent {
+  from: string;
+  to: string;
+  platform: string;
+  count: number;
+}
+
+export interface AnalyticsUpdateFrequencyPoint {
+  date: string;
+  updates: number;
+  updatesPerActive: number;
+}
+
+export interface AnalyticsReleaseAdoption {
+  p50Hours: number | null;
+  p75Hours: number | null;
+  p90Hours: number | null;
+}
+
+export interface AnalyticsUpdateFunnel {
+  checks: number;
+  downloads: number;
+  updatedDevices: number;
+  firstLaunchNewVersion: number;
+}
+
+export interface AnalyticsRetentionWindow {
+  eligible: number;
+  retained: number;
+  rate: number;
+}
+
+export interface AnalyticsCohort {
+  cohortDate: string;
+  newInstalls: number;
+  d1: AnalyticsRetentionWindow;
+  d7: AnalyticsRetentionWindow;
+  d30: AnalyticsRetentionWindow;
+  /** Optional: included when the backend also computes D14 retention. */
+  d14?: AnalyticsRetentionWindow;
+}
+
+export interface AnalyticsRetention {
+  cohorts: AnalyticsCohort[];
+  d1Rate: number;
+  d7Rate: number;
+  d30Rate: number;
+  /** Optional: mirrors cohorts[].d14 when provided. */
+  d14Rate?: number;
+}
+
+export interface AnalyticsDownloadRow {
+  version: string;
+  platform: string;
+  filename: string;
+  count: number;
+  web: number;
+  app: number;
+  lastDownloadedAt: string;
+}
+
+export interface AnalyticsCheckRow {
+  version: string;
+  platform: string;
+  count: number;
+}
+
+export interface AnalyticsTelemetryStatus {
+  installsKnown: number;
+  lastHeartbeatAt: string | null;
+}
+
+export interface AnalyticsResponse {
+  product: string;
+  generatedAt: string;
+  days: number;
+  latestVersions: Record<string, string>;
+  sampleNote: string;
+  totals: AnalyticsTotals;
+  daily: AnalyticsDailyPoint[];
+  platforms: AnalyticsPlatformShare[];
+  segments: AnalyticsSegments;
+  versionDistribution: AnalyticsVersionDistribution[];
+  adoption: AnalyticsAdoption[];
+  stale: AnalyticsStaleVersion[];
+  updateEvents: AnalyticsUpdateEvent[];
+  updateFrequency: AnalyticsUpdateFrequencyPoint[];
+  releaseAdoption: AnalyticsReleaseAdoption;
+  updateFunnel: AnalyticsUpdateFunnel;
+  retention: AnalyticsRetention;
+  downloads: AnalyticsDownloadRow[];
+  checks: AnalyticsCheckRow[];
+  telemetry: AnalyticsTelemetryStatus;
+}
