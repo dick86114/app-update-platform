@@ -1,0 +1,11 @@
+# Dependencies and build outputs (built in Docker/CI, not committed)
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.local
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
