@@ -1,9 +1,41 @@
-import type { ProductProfile, Release, ReleaseAsset } from '../api/types';
+import type {
+  CleanupCandidate,
+  CleanupSkipped,
+  ProductProfile,
+  ProductSource,
+  Release,
+  ReleaseAsset,
+  RetentionSettings,
+  StorageChannel,
+  StorageFile,
+  StoragePlatform,
+  StorageResponse,
+  StorageVersion,
+  SweepCandidate,
+} from '../api/types';
+import { compareSemver } from '../lib/validation';
+
+export interface FakeCleanupOverride {
+  candidates: CleanupCandidate[];
+  skipped?: CleanupSkipped[];
+}
 
 export interface FakeProduct {
   product: string;
   profile: ProductProfile;
   releases: Release[];
+  source?: ProductSource;
+  createdAt?: string;
+  updatedAt?: string;
+  /** Plaintext publish token kept by the fake server only (for assertions). */
+  token?: string;
+  retention?: RetentionSettings;
+  /** Explicit storage payload override for UI tests. */
+  storage?: StorageResponse;
+  /** Explicit cleanup preview override for UI tests. */
+  cleanup?: FakeCleanupOverride;
+  /** Orphan candidates reported by sweep. */
+  sweepCandidates?: SweepCandidate[];
 }
 
 export interface FakeCall {
@@ -208,6 +240,8 @@ export class FakeAdminServer {
   calls: FakeCall[] = [];
   nextFailure: FakeFailure | null = null;
   lastPublishForm: FormData | null = null;
+  now = '2026-12-24T12:00:00Z';
+  private issuedTokens = 0;
 
   constructor(
     options: { token?: string; authenticated?: boolean; products?: FakeProduct[] } = {},
@@ -238,6 +272,176 @@ export class FakeAdminServer {
     if (absolute) path = absolute[1] ?? '/';
     if (path.startsWith('/api/v1/admin')) return path.slice('/api/v1/admin'.length) || '/';
     return path;
+  }
+
+  private issueToken(): string {
+    this.issuedTokens += 1;
+    const hex = this.issuedTokens.toString(16).padStart(4, '0');
+    return `${hex}${'9'.repeat(64 - hex.length)}`;
+  }
+
+  private retentionOf(product: FakeProduct): RetentionSettings {
+    return product.retention ?? { keepVersions: 5, keepDays: 0, autoCleanup: true };
+  }
+
+  private retentionBody(product: FakeProduct, settings: RetentionSettings): Record<string, unknown> {
+    return {
+      schemaVersion: 1,
+      product: product.product,
+      keepVersions: settings.keepVersions,
+      keepDays: settings.keepDays,
+      autoCleanup: settings.autoCleanup,
+      ...(settings.updatedAt ? { updatedAt: settings.updatedAt } : {}),
+    };
+  }
+
+  private buildStorage(product: FakeProduct): StorageResponse {
+    interface Accumulator {
+      version: string;
+      versionCode: number;
+      files: StorageFile[];
+      bytes: number;
+      channels: StorageChannel[];
+      isLatestAny: boolean;
+    }
+    const byPlatform = new Map<string, Map<string, Accumulator>>();
+    for (const release of product.releases) {
+      let registry = byPlatform.get(release.platform);
+      if (!registry) {
+        registry = new Map<string, Accumulator>();
+        byPlatform.set(release.platform, registry);
+      }
+      let acc = registry.get(release.version);
+      if (!acc) {
+        acc = {
+          version: release.version,
+          versionCode: release.versionCode,
+          files: [],
+          bytes: 0,
+          channels: [],
+          isLatestAny: false,
+        };
+        registry.set(release.version, acc);
+      }
+      if (!acc.channels.some((channel) => channel.channel === release.channel)) {
+        acc.channels.push({
+          channel: release.channel,
+          isLatest: release.isLatest,
+          inHistory: true,
+        });
+      }
+      acc.isLatestAny = acc.isLatestAny || release.isLatest;
+      if (release.versionCode > acc.versionCode) acc.versionCode = release.versionCode;
+      for (const asset of release.assets) {
+        if (!acc.files.some((file) => file.filename === asset.filename)) {
+          acc.files.push({ filename: asset.filename, size: asset.size });
+          acc.bytes += asset.size;
+        }
+      }
+    }
+    const platforms: StoragePlatform[] = [...byPlatform.entries()].map(([platform, registry]) => {
+      const versions: StorageVersion[] = [...registry.values()].map((acc) => ({
+        version: acc.version,
+        versionCode: acc.versionCode,
+        bytes: acc.bytes,
+        files: acc.files,
+        channels: acc.channels,
+        isLatestAnyChannel: acc.isLatestAny,
+        deletable: !acc.isLatestAny,
+      }));
+      return {
+        platform,
+        totalBytes: versions.reduce((sum, item) => sum + item.bytes, 0),
+        versions,
+      };
+    });
+    const totalBytes = platforms.reduce((sum, platform) => sum + platform.totalBytes, 0);
+    return {
+      product: product.product,
+      totalBytes,
+      filesBytes: totalBytes,
+      disk: { totalBytes: 64_000_000_000, freeBytes: 42_000_000_000 },
+      platforms,
+    };
+  }
+
+  private computeCleanup(
+    product: FakeProduct,
+    retention: RetentionSettings,
+  ): { candidates: CleanupCandidate[]; skipped: CleanupSkipped[] } {
+    const candidates: CleanupCandidate[] = [];
+    const skipped: CleanupSkipped[] = [];
+    const nowMs = Date.parse(this.now);
+    const byPlatform = new Map<
+      string,
+      Map<string, { channels: Set<string>; isLatest: boolean; publishedAt?: string }>
+    >();
+    for (const release of product.releases) {
+      let registry = byPlatform.get(release.platform);
+      if (!registry) {
+        registry = new Map();
+        byPlatform.set(release.platform, registry);
+      }
+      const entry = registry.get(release.version) ?? {
+        channels: new Set<string>(),
+        isLatest: false,
+        publishedAt: release.publishedAt,
+      };
+      entry.channels.add(release.channel);
+      entry.isLatest = entry.isLatest || release.isLatest;
+      if (!entry.publishedAt && release.publishedAt) entry.publishedAt = release.publishedAt;
+      registry.set(release.version, entry);
+    }
+    for (const [platform, registry] of byPlatform) {
+      const versions = [...registry.entries()].sort((a, b) => compareSemver(b[0], a[0]));
+      versions.forEach(([version, info], index) => {
+        if (info.isLatest) {
+          if (index >= retention.keepVersions) {
+            skipped.push({ platform, version, reason: 'referenced_by_latest' });
+          }
+          return;
+        }
+        const withinCount = index < retention.keepVersions;
+        if (withinCount) return;
+        const publishedMs = info.publishedAt ? Date.parse(info.publishedAt) : Number.NaN;
+        if (retention.keepDays > 0) {
+          if (!info.publishedAt) {
+            skipped.push({ platform, version, reason: 'missing_published_at' });
+            return;
+          }
+          if (!Number.isFinite(publishedMs)) {
+            skipped.push({ platform, version, reason: 'invalid_published_at' });
+            return;
+          }
+          if (nowMs - publishedMs <= retention.keepDays * 86_400_000) return;
+        }
+        const matches = product.releases.filter(
+          (release) => release.platform === platform && release.version === version,
+        );
+        const seen = new Set<string>();
+        let bytes = 0;
+        for (const release of matches) {
+          for (const asset of release.assets) {
+            if (!seen.has(asset.filename)) {
+              seen.add(asset.filename);
+              bytes += asset.size;
+            }
+          }
+        }
+        candidates.push({
+          platform,
+          version,
+          bytes,
+          channels: [...info.channels],
+          ...(info.publishedAt ? { publishedAt: info.publishedAt } : {}),
+          reason:
+            retention.keepDays > 0
+              ? 'exceeds_keep_versions_and_days'
+              : 'exceeds_keep_versions',
+        });
+      });
+    }
+    return { candidates, skipped };
   }
 
   async handle(method: string, url: string, body: unknown): Promise<HandleResult> {
@@ -281,13 +485,56 @@ export class FakeAdminServer {
       return {
         status: 200,
         body: {
-          products: [...this.products.values()].map((product) => ({
-            product: product.product,
-            profile: product.profile,
-            releaseCount: product.releases.length,
-          })),
+          products: [...this.products.values()].map((product) => {
+            const source: ProductSource = product.source ?? 'env';
+            return {
+              product: product.product,
+              profile: product.profile,
+              releaseCount: product.releases.length,
+              source,
+              canRotateToken: source === 'registry',
+              ...(product.createdAt ? { createdAt: product.createdAt } : {}),
+              ...(product.updatedAt ? { updatedAt: product.updatedAt } : {}),
+            };
+          }),
         },
       };
+    }
+
+    if (method === 'POST' && sub === '/products') {
+      const payload = readJson(body);
+      const newProductId = typeof payload.product === 'string' ? payload.product.trim() : '';
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(newProductId)) {
+        return { status: 400, body: { error: 'invalid_product', message: 'invalid product id' } };
+      }
+      if (this.products.has(newProductId)) {
+        return { status: 409, body: { error: 'product_exists', message: 'product already exists' } };
+      }
+      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+      const tagline = typeof payload.tagline === 'string' ? payload.tagline.trim() : '';
+      const websiteURL = typeof payload.websiteURL === 'string' ? payload.websiteURL.trim() : '';
+      const releasesURL = typeof payload.releasesURL === 'string' ? payload.releasesURL.trim() : '';
+      const now = '2026-12-24T12:00:00Z';
+      const profile: ProductProfile = {
+        schemaVersion: 1,
+        product: newProductId,
+        name: name || newProductId,
+        tagline,
+        websiteURL,
+        releasesURL,
+        updatedAt: now,
+      };
+      const token = this.issueToken();
+      this.products.set(newProductId, {
+        product: newProductId,
+        profile,
+        releases: [],
+        source: 'registry',
+        createdAt: now,
+        updatedAt: now,
+        token,
+      });
+      return { status: 201, body: { product: newProductId, token, profile } };
     }
 
     const rawParts = sub.split('/').filter(Boolean);
@@ -297,7 +544,7 @@ export class FakeAdminServer {
     }
     const product = this.products.get(parts[1]);
     if (!product) {
-      return { status: 404, body: { error: 'not_found', message: 'unknown product' } };
+      return { status: 404, body: { error: 'product_not_found', message: 'unknown product' } };
     }
     const productId = product.product;
     const landingURL = `/p/${productId}/`;
@@ -307,6 +554,191 @@ export class FakeAdminServer {
         status: 200,
         body: { product: productId, profile: product.profile, releases: product.releases },
       };
+    }
+
+    if (
+      method === 'POST' &&
+      parts.length === 4 &&
+      parts[2] === 'token' &&
+      parts[3] === 'rotate'
+    ) {
+      if ((product.source ?? 'env') !== 'registry') {
+        return {
+          status: 409,
+          body: { error: 'env_managed_product', message: 'product is managed by DIST_TOKENS' },
+        };
+      }
+      const token = this.issueToken();
+      product.token = token;
+      product.updatedAt = '2026-12-24T12:05:00Z';
+      return { status: 200, body: { product: productId, token } };
+    }
+
+    if (method === 'GET' && parts.length === 3 && parts[2] === 'storage') {
+      return { status: 200, body: product.storage ?? this.buildStorage(product) };
+    }
+
+    if (method === 'GET' && parts.length === 3 && parts[2] === 'retention') {
+      return { status: 200, body: this.retentionBody(product, this.retentionOf(product)) };
+    }
+
+    if (method === 'PUT' && parts.length === 3 && parts[2] === 'retention') {
+      const payload = readJson(body);
+      const current = this.retentionOf(product);
+      const keepVersions =
+        payload.keepVersions === undefined ? current.keepVersions : payload.keepVersions;
+      const keepDays = payload.keepDays === undefined ? current.keepDays : payload.keepDays;
+      const autoCleanup =
+        payload.autoCleanup === undefined ? current.autoCleanup : payload.autoCleanup;
+      if (
+        typeof keepVersions !== 'number' ||
+        !Number.isInteger(keepVersions) ||
+        keepVersions < 1 ||
+        keepVersions > 100 ||
+        typeof keepDays !== 'number' ||
+        !Number.isInteger(keepDays) ||
+        keepDays < 0 ||
+        keepDays > 3650 ||
+        typeof autoCleanup !== 'boolean'
+      ) {
+        return {
+          status: 400,
+          body: { error: 'invalid_retention', message: 'invalid retention settings' },
+        };
+      }
+      product.retention = {
+        keepVersions,
+        keepDays,
+        autoCleanup,
+        updatedAt: '2026-12-24T12:10:00Z',
+      };
+      return {
+        status: 200,
+        body: this.retentionBody(product, product.retention),
+      };
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[2] === 'cleanup') {
+      const payload = readJson(body);
+      const dryRun = payload.dryRun === true;
+      const retention = this.retentionOf(product);
+      let candidates: CleanupCandidate[];
+      let skipped: CleanupSkipped[];
+      if (product.cleanup) {
+        candidates = product.cleanup.candidates.map((item) => ({ ...item }));
+        skipped = (product.cleanup.skipped ?? []).map((item) => ({ ...item }));
+      } else {
+        ({ candidates, skipped } = this.computeCleanup(product, retention));
+      }
+      if (dryRun) {
+        const projected = candidates.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
+        return {
+          status: 200,
+          body: {
+            dryRun: true,
+            keepVersions: retention.keepVersions,
+            keepDays: retention.keepDays,
+            candidates,
+            skipped,
+            deleted: [],
+            freedBytes: projected,
+          },
+        };
+      }
+      const deleted: CleanupCandidate[] = [];
+      let freedBytes = 0;
+      for (const candidate of candidates) {
+        const matches = product.releases.filter(
+          (release) =>
+            release.platform === candidate.platform && release.version === candidate.version,
+        );
+        if (matches.some((release) => release.isLatest)) {
+          skipped.push({
+            platform: candidate.platform,
+            version: candidate.version,
+            reason: 'referenced_by_latest',
+          });
+          continue;
+        }
+        freedBytes += candidate.bytes ?? 0;
+        product.releases = product.releases.filter(
+          (release) =>
+            !(release.platform === candidate.platform && release.version === candidate.version),
+        );
+        deleted.push(candidate);
+      }
+      if (product.cleanup) {
+        product.cleanup.candidates = product.cleanup.candidates.filter(
+          (candidate) =>
+            !deleted.some(
+              (item) =>
+                item.platform === candidate.platform && item.version === candidate.version,
+            ),
+        );
+      }
+      return {
+        status: 200,
+        body: {
+          dryRun: false,
+          keepVersions: retention.keepVersions,
+          keepDays: retention.keepDays,
+          candidates,
+          skipped,
+          deleted,
+          freedBytes,
+        },
+      };
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[2] === 'sweep') {
+      const payload = readJson(body);
+      const dryRun = payload.dryRun === true;
+      const candidates = (product.sweepCandidates ?? []).map((item) => ({ ...item }));
+      if (dryRun) {
+        return { status: 200, body: { dryRun: true, candidates, deleted: [], freedBytes: 0 } };
+      }
+      const freedBytes = candidates.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
+      product.sweepCandidates = [];
+      return {
+        status: 200,
+        body: {
+          dryRun: false,
+          candidates,
+          deleted: candidates.map((item) => ({ ...item })),
+          freedBytes,
+        },
+      };
+    }
+
+    if (method === 'DELETE' && parts.length === 5 && parts[2] === 'releases') {
+      const platform = parts[3];
+      const version = parts[4];
+      const matches = product.releases.filter(
+        (release) => release.platform === platform && release.version === version,
+      );
+      if (matches.length === 0) {
+        return { status: 404, body: { error: 'version_not_found', message: 'version not found' } };
+      }
+      if (matches.some((release) => release.isLatest)) {
+        return {
+          status: 409,
+          body: { error: 'version_is_latest', message: 'version is referenced by latest' },
+        };
+      }
+      const seenFilenames = new Set<string>();
+      let freedBytes = 0;
+      for (const release of matches) {
+        for (const asset of release.assets) {
+          if (!seenFilenames.has(asset.filename)) {
+            seenFilenames.add(asset.filename);
+            freedBytes += asset.size;
+          }
+        }
+      }
+      product.releases = product.releases.filter(
+        (release) => !(release.platform === platform && release.version === version),
+      );
+      return { status: 200, body: { deleted: true, platform, version, freedBytes } };
     }
 
     if (method === 'PUT' && parts.length === 3 && parts[2] === 'profile') {

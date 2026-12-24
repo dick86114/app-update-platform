@@ -1,5 +1,11 @@
 import { ApiError } from './errors';
 import type {
+  CleanupCandidate,
+  CleanupResult,
+  CleanupSkipped,
+  CreateProductInput,
+  CreateProductResponse,
+  DeleteReleaseResponse,
   ProductProfile,
   ProductsResponse,
   ProfileInput,
@@ -10,8 +16,14 @@ import type {
   ReleaseMutationResponse,
   ReleasePatch,
   ReleasesResponse,
+  RetentionInput,
+  RetentionSettings,
   RollbackInput,
+  RotateTokenResponse,
   SessionInfo,
+  StorageResponse,
+  SweepCandidate,
+  SweepResult,
 } from './types';
 
 export const API_BASE = '/api/v1/admin';
@@ -137,6 +149,173 @@ function resolveReleaseMutation(data: unknown): ReleaseMutationResponse {
   return { release: null, landingURL };
 }
 
+function resolveCreateProduct(data: unknown): CreateProductResponse {
+  const rec = asRecord(data);
+  if (
+    !rec ||
+    typeof rec.product !== 'string' ||
+    rec.product === '' ||
+    typeof rec.token !== 'string' ||
+    rec.token === ''
+  ) {
+    throw new ApiError(200, 'invalid_response', '服务端未返回新产品信息或发布令牌');
+  }
+  const profileRaw = asRecord(rec.profile);
+  const profile: ProductProfile =
+    profileRaw && typeof profileRaw.name === 'string'
+      ? (profileRaw as unknown as ProductProfile)
+      : {
+          schemaVersion: 1,
+          product: rec.product,
+          name: rec.product,
+          tagline: '',
+          websiteURL: '',
+          releasesURL: '',
+        };
+  return { product: rec.product, token: rec.token, profile };
+}
+
+function resolveRotateToken(data: unknown, product: string): RotateTokenResponse {
+  const rec = asRecord(data);
+  const token = rec && typeof rec.token === 'string' ? rec.token : '';
+  if (token === '') {
+    throw new ApiError(200, 'invalid_response', '服务端未返回新的发布令牌');
+  }
+  return {
+    product: rec && typeof rec.product === 'string' && rec.product !== '' ? rec.product : product,
+    token,
+  };
+}
+
+function resolveRetention(data: unknown): RetentionSettings {
+  const rec = asRecord(data);
+  const nested = rec ? asRecord(rec.retention) ?? asRecord(rec.settings) : null;
+  const src = nested ?? rec;
+  if (!src) throw new ApiError(200, 'invalid_response', '服务端未返回保留策略');
+  const keepVersions = typeof src.keepVersions === 'number' ? src.keepVersions : Number.NaN;
+  const keepDays =
+    typeof src.keepDays === 'number' ? src.keepDays : src.keepDays === undefined ? 0 : Number.NaN;
+  if (!Number.isFinite(keepVersions) || !Number.isFinite(keepDays)) {
+    throw new ApiError(200, 'invalid_response', '服务端未返回保留策略');
+  }
+  return {
+    keepVersions,
+    keepDays,
+    autoCleanup: typeof src.autoCleanup === 'boolean' ? src.autoCleanup : true,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,
+  };
+}
+
+function asNonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function normalizeCleanupCandidate(value: unknown): CleanupCandidate | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const platform = typeof rec.platform === 'string' ? rec.platform : '';
+  const version = typeof rec.version === 'string' ? rec.version : '';
+  if (!platform && !version) return null;
+  const channels = Array.isArray(rec.channels)
+    ? rec.channels.filter((channel): channel is string => typeof channel === 'string')
+    : undefined;
+  return {
+    platform,
+    version,
+    bytes: asNonNegativeNumber(rec.bytes),
+    ...(channels ? { channels } : {}),
+    ...(typeof rec.publishedAt === 'string' ? { publishedAt: rec.publishedAt } : {}),
+    ...(typeof rec.reason === 'string' ? { reason: rec.reason } : {}),
+  };
+}
+
+function normalizeCleanupSkipped(value: unknown): CleanupSkipped | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const platform = typeof rec.platform === 'string' ? rec.platform : '';
+  const version = typeof rec.version === 'string' ? rec.version : '';
+  if (!platform && !version) return null;
+  return {
+    platform,
+    version,
+    reason: typeof rec.reason === 'string' ? rec.reason : '',
+  };
+}
+
+function resolveCleanupResult(data: unknown, dryRunFallback: boolean): CleanupResult {
+  const rec = asRecord(data);
+  const nested = rec ? asRecord(rec.cleanup) ?? asRecord(rec.result) : null;
+  const src = nested ?? rec;
+  if (!src) throw new ApiError(200, 'invalid_response', '服务端未返回清理结果');
+  const candidates = Array.isArray(src.candidates)
+    ? src.candidates
+        .map(normalizeCleanupCandidate)
+        .filter((item): item is CleanupCandidate => item !== null)
+    : [];
+  const skipped = Array.isArray(src.skipped)
+    ? src.skipped
+        .map(normalizeCleanupSkipped)
+        .filter((item): item is CleanupSkipped => item !== null)
+    : [];
+  const deleted = Array.isArray(src.deleted)
+    ? src.deleted
+        .map(normalizeCleanupCandidate)
+        .filter((item): item is CleanupCandidate => item !== null)
+    : [];
+  const freedBytes =
+    typeof src.freedBytes === 'number'
+      ? asNonNegativeNumber(src.freedBytes)
+      : deleted.reduce((sum, item) => sum + item.bytes, 0);
+  return {
+    dryRun: typeof src.dryRun === 'boolean' ? src.dryRun : dryRunFallback,
+    keepVersions: typeof src.keepVersions === 'number' ? src.keepVersions : undefined,
+    keepDays: typeof src.keepDays === 'number' ? src.keepDays : undefined,
+    candidates,
+    skipped,
+    deleted,
+    freedBytes,
+  };
+}
+
+function normalizeSweepCandidate(value: unknown): SweepCandidate | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const candidate: SweepCandidate = { bytes: asNonNegativeNumber(rec.bytes) };
+  if (typeof rec.platform === 'string' && rec.platform !== '') candidate.platform = rec.platform;
+  if (typeof rec.version === 'string' && rec.version !== '') candidate.version = rec.version;
+  if (typeof rec.filename === 'string' && rec.filename !== '') candidate.filename = rec.filename;
+  if (typeof rec.path === 'string' && rec.path !== '') candidate.path = rec.path;
+  if (!candidate.platform && !candidate.version && !candidate.filename && !candidate.path) {
+    return null;
+  }
+  return candidate;
+}
+
+function resolveSweepResult(data: unknown, dryRunFallback: boolean): SweepResult {
+  const rec = asRecord(data);
+  const nested = rec ? asRecord(rec.sweep) ?? asRecord(rec.result) : null;
+  const src = nested ?? rec;
+  if (!src) throw new ApiError(200, 'invalid_response', '服务端未返回清理结果');
+  const candidates = Array.isArray(src.candidates)
+    ? src.candidates.map(normalizeSweepCandidate).filter((item): item is SweepCandidate => item !== null)
+    : [];
+  const deleted = Array.isArray(src.deleted)
+    ? src.deleted.map(normalizeSweepCandidate).filter((item): item is SweepCandidate => item !== null)
+    : [];
+  const skipped = Array.isArray(src.skipped)
+    ? src.skipped
+        .map(normalizeCleanupSkipped)
+        .filter((item): item is CleanupSkipped => item !== null)
+    : undefined;
+  return {
+    dryRun: typeof src.dryRun === 'boolean' ? src.dryRun : dryRunFallback,
+    candidates,
+    deleted,
+    freedBytes: asNonNegativeNumber(src.freedBytes),
+    ...(skipped ? { skipped } : {}),
+  };
+}
+
 export async function login(token: string): Promise<void> {
   await request<{ ok?: boolean }>('/login', {
     method: 'POST',
@@ -155,6 +334,19 @@ export async function getSession(): Promise<SessionInfo> {
 
 export async function listProducts(): Promise<ProductsResponse> {
   return request<ProductsResponse>('/products');
+}
+
+export async function createProduct(input: CreateProductInput): Promise<CreateProductResponse> {
+  const data = await request<unknown>('/products', { method: 'POST', json: input });
+  return resolveCreateProduct(data);
+}
+
+export async function rotateProductToken(product: string): Promise<RotateTokenResponse> {
+  const data = await request<unknown>(
+    `/products/${encodeURIComponent(product)}/token/rotate`,
+    { method: 'POST' },
+  );
+  return resolveRotateToken(data, product);
 }
 
 export async function getReleases(product: string): Promise<ReleasesResponse> {
@@ -214,6 +406,53 @@ export async function rollbackRelease(
     json: input,
   });
   return resolveReleaseMutation(data);
+}
+
+export async function getStorage(product: string): Promise<StorageResponse> {
+  return request<StorageResponse>(`/products/${encodeURIComponent(product)}/storage`);
+}
+
+export async function deleteRelease(
+  product: string,
+  platform: string,
+  version: string,
+): Promise<DeleteReleaseResponse> {
+  const path =
+    `/products/${encodeURIComponent(product)}/releases/` +
+    `${encodeURIComponent(platform)}/${encodeURIComponent(version)}`;
+  return request<DeleteReleaseResponse>(path, { method: 'DELETE' });
+}
+
+export async function getRetention(product: string): Promise<RetentionSettings> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/retention`);
+  return resolveRetention(data);
+}
+
+export async function updateRetention(
+  product: string,
+  input: RetentionInput,
+): Promise<RetentionSettings> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/retention`, {
+    method: 'PUT',
+    json: input,
+  });
+  return resolveRetention(data);
+}
+
+export async function runCleanup(product: string, dryRun: boolean): Promise<CleanupResult> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/cleanup`, {
+    method: 'POST',
+    json: { dryRun },
+  });
+  return resolveCleanupResult(data, dryRun);
+}
+
+export async function sweepFiles(product: string, dryRun: boolean): Promise<SweepResult> {
+  const data = await request<unknown>(`/products/${encodeURIComponent(product)}/sweep`, {
+    method: 'POST',
+    json: { dryRun },
+  });
+  return resolveSweepResult(data, dryRun);
 }
 
 /**

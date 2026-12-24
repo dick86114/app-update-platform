@@ -34,10 +34,39 @@ export interface Release {
   isLatest: boolean;
 }
 
+export type ProductSource = 'env' | 'registry';
+
 export interface ProductSummary {
   product: string;
   profile: ProductProfile;
   releaseCount: number;
+  /** "env" = configured in .env DIST_TOKENS; "registry" = created in admin. */
+  source?: ProductSource;
+  createdAt?: string;
+  updatedAt?: string;
+  /** True for registry products whose publish token can be rotated in the admin. */
+  canRotateToken?: boolean;
+}
+
+export interface CreateProductInput {
+  product: string;
+  name?: string;
+  tagline?: string;
+  websiteURL?: string;
+  releasesURL?: string;
+}
+
+export interface CreateProductResponse {
+  product: string;
+  /** One-time plaintext publish token; never persisted by the client. */
+  token: string;
+  profile: ProductProfile;
+}
+
+export interface RotateTokenResponse {
+  product: string;
+  /** One-time plaintext publish token; never persisted by the client. */
+  token: string;
 }
 
 export interface ProductsResponse {
@@ -117,4 +146,108 @@ export interface PublishResponse {
   landingURL?: string;
   assets?: ReleaseAsset[];
   release?: Release;
+}
+
+export interface StorageFile {
+  filename: string;
+  size: number;
+}
+
+export interface StorageChannel {
+  channel: string;
+  isLatest: boolean;
+  inHistory: boolean;
+}
+
+export interface StorageVersion {
+  version: string;
+  versionCode: number;
+  bytes: number;
+  files: StorageFile[];
+  channels: StorageChannel[];
+  isLatestAnyChannel: boolean;
+  deletable: boolean;
+  /** Not required by the contract; used when provided for display. */
+  publishedAt?: string;
+}
+
+export interface StoragePlatform {
+  platform: string;
+  totalBytes: number;
+  versions: StorageVersion[];
+}
+
+export interface DiskUsage {
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface StorageResponse {
+  product: string;
+  totalBytes: number;
+  filesBytes: number;
+  disk?: DiskUsage | null;
+  platforms: StoragePlatform[];
+}
+
+export interface DeleteReleaseResponse {
+  deleted: boolean;
+  platform: string;
+  version: string;
+  freedBytes: number;
+}
+
+export interface RetentionSettings {
+  keepVersions: number;
+  keepDays: number;
+  autoCleanup: boolean;
+  updatedAt?: string;
+}
+
+export interface RetentionInput {
+  keepVersions: number;
+  keepDays: number;
+  autoCleanup: boolean;
+}
+
+export interface CleanupCandidate {
+  platform: string;
+  version: string;
+  bytes: number;
+  channels?: string[];
+  publishedAt?: string;
+  reason?: string;
+}
+
+export interface CleanupSkipped {
+  platform: string;
+  version: string;
+  reason: string;
+}
+
+export interface CleanupResult {
+  dryRun: boolean;
+  keepVersions?: number;
+  keepDays?: number;
+  candidates: CleanupCandidate[];
+  skipped: CleanupSkipped[];
+  deleted: CleanupCandidate[];
+  freedBytes: number;
+}
+
+export interface SweepCandidate {
+  platform?: string;
+  version?: string;
+  bytes: number;
+  /** Optional identifying fields for upload temp leftovers. */
+  filename?: string;
+  path?: string;
+}
+
+export interface SweepResult {
+  dryRun: boolean;
+  candidates: SweepCandidate[];
+  deleted: SweepCandidate[];
+  freedBytes: number;
+  skipped?: CleanupSkipped[];
 }

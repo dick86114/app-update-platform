@@ -2,9 +2,19 @@ import type { ProductProfile, SessionInfo } from '../api/types';
 import { formatDate } from '../lib/format';
 import type { ThemeMode } from '../lib/theme';
 import { isValidHttpURL } from '../lib/validation';
-import { IconExternal, IconLayers, IconLogout, IconSliders, IconUpload } from './Icons';
+import {
+  IconDatabase,
+  IconExternal,
+  IconLayers,
+  IconLogout,
+  IconPlus,
+  IconSliders,
+  IconUpload,
+} from './Icons';
 import { ProductIcon } from './ProductIcon';
 import { ThemeSwitch } from './ThemeSwitch';
+
+export type WorkspaceView = 'releases' | 'storage';
 
 interface SidebarProps {
   profile: ProductProfile | null;
@@ -13,11 +23,14 @@ interface SidebarProps {
   platformCount: number;
   session: SessionInfo | null;
   theme: ThemeMode;
+  view: WorkspaceView;
   loggingOut: boolean;
   onThemeChange: (mode: ThemeMode) => void;
+  onNavigate: (view: WorkspaceView) => void;
   onLogout: () => void;
   onOpenUpload: () => void;
   onOpenProduct: () => void;
+  onOpenCreateProduct: () => void;
 }
 
 export function Sidebar({
@@ -27,11 +40,14 @@ export function Sidebar({
   platformCount,
   session,
   theme,
+  view,
   loggingOut,
   onThemeChange,
+  onNavigate,
   onLogout,
   onOpenUpload,
   onOpenProduct,
+  onOpenCreateProduct,
 }: SidebarProps) {
   const name = profile?.name || productId;
   const websiteURL = profile?.websiteURL && isValidHttpURL(profile.websiteURL) ? profile.websiteURL : null;
@@ -51,13 +67,31 @@ export function Sidebar({
           </p>
         </div>
       </div>
+      <button className="side-add-btn" type="button" onClick={onOpenCreateProduct}>
+        <IconPlus />
+        新增产品
+      </button>
 
       <nav className="side-nav" aria-label="工作区">
         <p className="nav-label">工作区</p>
-        <button className="nav-item active" type="button" aria-current="page">
+        <button
+          className={`nav-item ${view === 'releases' ? 'active' : ''}`}
+          type="button"
+          aria-current={view === 'releases' ? 'page' : undefined}
+          onClick={() => onNavigate('releases')}
+        >
           <IconLayers />
           版本与发布
           <span className="nav-count">{releaseCount}</span>
+        </button>
+        <button
+          className={`nav-item ${view === 'storage' ? 'active' : ''}`}
+          type="button"
+          aria-current={view === 'storage' ? 'page' : undefined}
+          onClick={() => onNavigate('storage')}
+        >
+          <IconDatabase />
+          存储与清理
         </button>
         <button className="nav-item" type="button" onClick={onOpenUpload}>
           <IconUpload />

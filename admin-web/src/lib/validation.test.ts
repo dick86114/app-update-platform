@@ -10,8 +10,11 @@ import {
   validateHttpURL,
   validateIconFile,
   validateInstallFile,
+  validateKeepDays,
+  validateKeepVersions,
   validateMinSupportedVersion,
   validateNotes,
+  validateProductId,
   validateProfileName,
   validateTagline,
   validateVersion,
@@ -144,5 +147,41 @@ describe('semver comparison and minSupportedVersion', () => {
     expect(validateMinSupportedVersion('6.5.9', '6.5.8')).toBe('最低支持版本不能高于当前版本。');
     expect(validateMinSupportedVersion('6.5.10', '6.5.9')).toBe('最低支持版本不能高于当前版本。');
     expect(validateMinSupportedVersion('6.5', '6.5.8')).toContain('语义化版本');
+  });
+});
+
+describe('product ID and retention rules', () => {
+  it('validates product IDs with the backend pattern', () => {
+    expect(validateProductId('mytoken')).toBeNull();
+    expect(validateProductId('  demo-app_2 ')).toBeNull();
+    expect(validateProductId('a'.repeat(32))).toBeNull();
+    expect(validateProductId('')).toBe('请输入产品 ID。');
+    expect(validateProductId('   ')).toBe('请输入产品 ID。');
+    expect(validateProductId('-demo')).toContain('小写字母');
+    expect(validateProductId('Demo')).toContain('小写字母');
+    expect(validateProductId('demo app')).toContain('小写字母');
+    expect(validateProductId('demo/app')).toContain('小写字母');
+    expect(validateProductId('a'.repeat(33))).toContain('32');
+  });
+
+  it('validates keepVersions 1–100 and keepDays 0–3650 integers', () => {
+    expect(validateKeepVersions('1')).toBeNull();
+    expect(validateKeepVersions('100')).toBeNull();
+    expect(validateKeepVersions('5')).toBeNull();
+    expect(validateKeepVersions('0')).toContain('1–100');
+    expect(validateKeepVersions('101')).toContain('1–100');
+    expect(validateKeepVersions('-1')).toContain('1–100');
+    expect(validateKeepVersions('2.5')).toContain('1–100');
+    expect(validateKeepVersions('abc')).toContain('1–100');
+    expect(validateKeepVersions('')).toBe('请输入保留版本数。');
+
+    expect(validateKeepDays('0')).toBeNull();
+    expect(validateKeepDays('3650')).toBeNull();
+    expect(validateKeepDays('30')).toBeNull();
+    expect(validateKeepDays('3651')).toContain('0–3650');
+    expect(validateKeepDays('-1')).toContain('0–3650');
+    expect(validateKeepDays('1.5')).toContain('0–3650');
+    expect(validateKeepDays('x')).toContain('0–3650');
+    expect(validateKeepDays('')).toContain('0 表示不启用');
   });
 });

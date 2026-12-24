@@ -1,16 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createProduct,
   deleteIcon,
+  deleteRelease,
   getReleases,
+  getRetention,
   getSession,
+  getStorage,
   listProducts,
   login,
   logout,
   patchRelease,
   publishRelease,
   rollbackRelease,
+  rotateProductToken,
+  runCleanup,
   setUnauthorizedHandler,
+  sweepFiles,
   updateProfile,
+  updateRetention,
   uploadIcon,
 } from './client';
 import { ApiError, describeError } from './errors';
@@ -284,6 +292,190 @@ describe('products and releases API', () => {
   });
 });
 
+describe('product management, storage and cleanup API', () => {
+  it('creates a product with JSON and returns the one-time token', async () => {
+    const profile = sampleProfile('newapp', 'New App');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(201, { product: 'newapp', token: 'ab'.repeat(32), profile }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await createProduct({
+      product: 'newapp',
+      name: 'New App',
+      tagline: 'Tagline',
+      websiteURL: 'https://example.com',
+      releasesURL: '',
+    });
+
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      product: 'newapp',
+      name: 'New App',
+      tagline: 'Tagline',
+      websiteURL: 'https://example.com',
+      releasesURL: '',
+    });
+    expect(result.product).toBe('newapp');
+    expect(result.token).toBe('ab'.repeat(32));
+    expect(result.profile.name).toBe('New App');
+  });
+
+  it('rejects a malformed create response that omits the token', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(201, { product: 'newapp', profile: sampleProfile('newapp') })),
+    );
+    await expect(createProduct({ product: 'newapp', name: 'New App' })).rejects.toMatchObject({
+      status: 200,
+      code: 'invalid_response',
+    });
+  });
+
+  it('rotates a publish token with an empty POST and reports missing tokens', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { product: 'demo', token: 'cd'.repeat(32) }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await rotateProductToken('demo');
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/demo/token/rotate');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeUndefined();
+    expect(result.token).toBe('cd'.repeat(32));
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(200, { product: 'demo' })));
+    await expect(rotateProductToken('demo')).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('reads storage, deletes a release and reads/updates retention', async () => {
+    const storage = {
+      product: 'mytoken',
+      totalBytes: 1024,
+      filesBytes: 1024,
+      disk: { totalBytes: 2048, freeBytes: 1024 },
+      platforms: [],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, storage))
+      .mockResolvedValueOnce(
+        jsonResponse(200, { deleted: true, platform: 'mac', version: '6.5.5', freedBytes: 8400000 }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { keepVersions: 5, keepDays: 0, autoCleanup: true }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          settings: { keepVersions: 10, keepDays: 30, autoCleanup: false, updatedAt: '2026-12-24T12:10:00Z' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const storageRes = await getStorage('mytoken');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/storage');
+    expect(storageRes.totalBytes).toBe(1024);
+
+    const del = await deleteRelease('mytoken', 'mac', '6.5.5');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/releases/mac/6.5.5');
+    expect(lastCall(fetchMock)[1].method).toBe('DELETE');
+    expect(del.freedBytes).toBe(8400000);
+
+    const retention = await getRetention('mytoken');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/retention');
+    expect(retention).toMatchObject({ keepVersions: 5, keepDays: 0, autoCleanup: true });
+
+    const updated = await updateRetention('mytoken', {
+      keepVersions: 10,
+      keepDays: 30,
+      autoCleanup: false,
+    });
+    const [putUrl, putInit] = lastCall(fetchMock);
+    expect(putUrl).toBe('/api/v1/admin/products/mytoken/retention');
+    expect(putInit.method).toBe('PUT');
+    expect(JSON.parse(String(putInit.body))).toEqual({
+      keepVersions: 10,
+      keepDays: 30,
+      autoCleanup: false,
+    });
+    expect(updated).toMatchObject({ keepVersions: 10, keepDays: 30, autoCleanup: false });
+  });
+
+  it('previews and executes cleanup and sweep with dryRun flags', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          dryRun: true,
+          keepVersions: 5,
+          keepDays: 0,
+          candidates: [
+            {
+              platform: 'mac',
+              version: '6.5.5',
+              bytes: 8400000,
+              channels: ['stable'],
+              reason: 'exceeds_keep_versions',
+            },
+          ],
+          skipped: [{ platform: 'mac', version: '6.5.8', reason: 'referenced_by_latest' }],
+          deleted: [],
+          freedBytes: 8400000,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          dryRun: false,
+          deleted: [{ platform: 'mac', version: '6.5.5', bytes: 8400000 }],
+          freedBytes: 8400000,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          dryRun: true,
+          candidates: [{ platform: 'android', version: '6.4.7', bytes: 12000000 }],
+          deleted: [],
+          freedBytes: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          sweep: {
+            dryRun: false,
+            candidates: [{ platform: 'android', version: '6.4.7', bytes: 12000000 }],
+            deleted: [{ platform: 'android', version: '6.4.7', bytes: 12000000 }],
+            freedBytes: 12000000,
+          },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const preview = await runCleanup('mytoken', true);
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/cleanup');
+    expect(lastCall(fetchMock)[1].method).toBe('POST');
+    expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: true });
+    expect(preview.candidates[0].reason).toBe('exceeds_keep_versions');
+    expect(preview.skipped[0].reason).toBe('referenced_by_latest');
+
+    const executed = await runCleanup('mytoken', false);
+    expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: false });
+    expect(executed.deleted).toHaveLength(1);
+    expect(executed.candidates).toEqual([]);
+    expect(executed.freedBytes).toBe(8400000);
+
+    const sweepPreview = await sweepFiles('mytoken', true);
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/mytoken/sweep');
+    expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: true });
+    expect(sweepPreview.candidates[0].bytes).toBe(12000000);
+
+    const sweepExecuted = await sweepFiles('mytoken', false);
+    expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: false });
+    expect(sweepExecuted.deleted).toHaveLength(1);
+    expect(sweepExecuted.freedBytes).toBe(12000000);
+  });
+});
+
 describe('publishRelease XMLHttpRequest', () => {
   it('sends multipart fields, reports progress and resolves the response', async () => {
     const fake = createSampleAdmin();
@@ -464,6 +656,26 @@ describe('error mapping', () => {
       ),
     ).toContain('安装包显示名不合法');
     expect(describeError(new ApiError(400, 'invalid_icon', 'bad icon'))).toContain('图标不合法');
+    expect(describeError(new ApiError(409, 'product_exists', 'exists'))).toContain('已存在');
+    expect(describeError(new ApiError(409, 'env_managed_product', 'env'))).toContain(
+      'DIST_TOKENS',
+    );
+    expect(describeError(new ApiError(409, 'version_is_latest', 'latest'))).toContain('latest');
+    expect(describeError(new ApiError(409, 'unsafe_path', 'unsafe symlink path'))).toContain(
+      '路径不安全',
+    );
+    expect(describeError(new ApiError(409, 'file_missing', 'source file missing'))).toContain(
+      '安装包文件缺失',
+    );
+    expect(describeError(new ApiError(400, 'invalid_retention', 'bad retention'))).toContain(
+      '保留策略',
+    );
+    expect(describeError(new ApiError(404, 'product_not_found', 'missing'))).toContain(
+      '未找到对应产品',
+    );
+    expect(describeError(new ApiError(400, 'invalid_product', 'bad product'))).toContain(
+      '产品 ID 不合法',
+    );
     expect(describeError(new ApiError(500, 'internal_error', 'boom'))).toContain('服务端');
     expect(describeError(new ApiError(422, 'weird_error', 'something English'))).toBe(
       '请求失败（HTTP 422 · weird_error）。',

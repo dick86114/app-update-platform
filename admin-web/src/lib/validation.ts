@@ -6,10 +6,16 @@ export const MAX_NAME_BYTES = 64;
 export const MAX_TAGLINE_BYTES = 160;
 export const MAX_URL_LENGTH = 2048;
 export const MAX_VERSION_CODE = 2147483647;
+export const MAX_PRODUCT_ID_LENGTH = 32;
+export const MIN_KEEP_VERSIONS = 1;
+export const MAX_KEEP_VERSIONS = 100;
+export const MIN_KEEP_DAYS = 0;
+export const MAX_KEEP_DAYS = 3650;
 
 export const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/;
 export const FILENAME_RE = /^[A-Za-z0-9._-]+$/;
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const PRODUCT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 export function utf8Bytes(value: string): number {
@@ -33,6 +39,37 @@ export function validateChannel(value: string): string | null {
   const v = value.trim();
   if (!v || !CHANNEL_RE.test(v)) {
     return '通道名称只能包含小写字母、数字、下划线和连字符。';
+  }
+  return null;
+}
+
+export function validateProductId(value: string): string | null {
+  const v = value.trim();
+  if (!v) return '请输入产品 ID。';
+  if (!PRODUCT_ID_RE.test(v)) {
+    return '产品 ID 仅允许小写字母、数字、下划线和连字符，需以字母或数字开头，长度 1–32 位。';
+  }
+  return null;
+}
+
+export function validateKeepVersions(value: string): string | null {
+  const v = value.trim();
+  if (!v) return '请输入保留版本数。';
+  if (!/^\d+$/.test(v)) return '保留版本数需为 1–100 的整数。';
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < MIN_KEEP_VERSIONS || n > MAX_KEEP_VERSIONS) {
+    return '保留版本数需为 1–100 的整数。';
+  }
+  return null;
+}
+
+export function validateKeepDays(value: string): string | null {
+  const v = value.trim();
+  if (!v) return '请输入保留天数（0 表示不启用按时间保留）。';
+  if (!/^\d+$/.test(v)) return '保留天数需为 0–3650 的整数。';
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < MIN_KEEP_DAYS || n > MAX_KEEP_DAYS) {
+    return '保留天数需为 0–3650 的整数。';
   }
   return null;
 }
