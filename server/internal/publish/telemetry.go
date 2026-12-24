@@ -18,7 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 const (

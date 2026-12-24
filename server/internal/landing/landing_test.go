@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 const testIconURL = "/p/mytoken/assets/icon-0123456789ab.png"
@@ -598,6 +598,21 @@ func TestRenderHeroShowsPerPlatformVersions(t *testing.T) {
 	}
 	if strings.Contains(html, "Android v") {
 		t.Error("mac-only page should not mention an Android version")
+	}
+}
+
+func TestRenderApplishBranding(t *testing.T) {
+	html := renderString(t, samplePage())
+	for _, want := range []string{
+		"由 applish 静态生成 · 页面生成于",
+		"来自 applish 的正式版清单",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("landing page missing applish branding %q", want)
+		}
+	}
+	if strings.Contains(html, "app-update-platform") {
+		t.Error("landing page still mentions the legacy product name")
 	}
 }
 

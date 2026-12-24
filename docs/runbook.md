@@ -69,9 +69,9 @@ DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-bui
   then pull and recreate, and sign in at `https://<domain>/admin`:
 
   ```bash
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
     docker compose -f deploy/docker-compose.yml pull && \
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
     docker compose -f deploy/docker-compose.yml up -d --force-recreate
   ```
 
@@ -85,7 +85,7 @@ DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-bui
   only. Optional overrides: `DIST_HOST_DATA_DIR`, `DIST_HOST_PORT`,
   `DIST_IMAGE_REPO`, `DIST_IMAGE_TAG`, `DIST_IMAGE_VERSION` (shell env or
   `deploy/.env`). `DIST_IMAGE_REPO` defaults to the local-build placeholder
-  `app-update-platform/dist-publisher`; `DIST_IMAGE_TAG` defaults to `latest`.
+  `applish/dist-publisher`; `DIST_IMAGE_TAG` defaults to `latest`.
 - After editing `deploy/dist-publisher.env`, recreate the container:
   `docker compose -f deploy/docker-compose.yml up -d --force-recreate`
   (`restart` does not reload `env_file`).
@@ -100,7 +100,7 @@ DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-bui
 `.github/workflows/docker-publish.yml` publishes a multi-arch image
 (`linux/amd64` + `linux/arm64`) to Docker Hub on `v*` tag pushes or manual
 `workflow_dispatch` (input `version`). Image name:
-`<DOCKERHUB_USERNAME>/app-update-platform:<version>` (+ `latest` for stable
+`<DOCKERHUB_USERNAME>/applish:<version>` (+ `latest` for stable
 versions only; prerelease `X.Y.Z-*` never updates `latest`).
 
 - Required GitHub repository secrets (Settings → Secrets and variables →
@@ -120,9 +120,9 @@ versions only; prerelease `X.Y.Z-*` never updates `latest`).
 - Pull and deploy on the ECS (compose keeps local `--build` too):
 
   ```bash
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
     docker compose -f deploy/docker-compose.yml pull
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
     docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate
   ```
 
@@ -131,8 +131,8 @@ versions only; prerelease `X.Y.Z-*` never updates `latest`).
   `https://download.<main-domain>/admin` login and `/api/v1/health`.
 
   `DIST_IMAGE_REPO` defaults to the placeholder
-  `app-update-platform/dist-publisher` (local build only); always set it to
-  `<DOCKERHUB_USERNAME>/app-update-platform` when pulling from Docker Hub, and
+  `applish/dist-publisher` (local build only); always set it to
+  `<DOCKERHUB_USERNAME>/applish` when pulling from Docker Hub, and
   pin `DIST_IMAGE_TAG` to an explicit version. Full details:
   [`deploy/README.md` section 4.2](../deploy/README.md#42-docker-hub-image-publishing-and-pull-based-deployment).
 
@@ -177,8 +177,8 @@ Upgrading to **0.2.1** automatically backfills `history.json` for existing
 `manifests/<product>/<platform>/<channel>` directories on startup (for example
 versions 6.5.8 and 6.5.9 already published), so no re-publish is needed. A
 failure in one directory is logged (`failed to backfill history index`) and
-never blocks startup. `history.json` only lists versions synchronized to the
-distribution platform; older GitHub-only versions remain available on GitHub.
+never blocks startup. `history.json` only lists versions synchronized to
+applish; older GitHub-only versions remain available on GitHub.
 
 Verify after upgrading or publishing:
 
@@ -388,7 +388,7 @@ For env-managed products (`DIST_TOKENS`), the API returns
   `docker compose -f deploy/docker-compose.yml down` keeps `/srv/app-dist` and
   `deploy/dist-publisher.env`; roll back by starting a previous image tag
   (`DIST_IMAGE_TAG=... up -d --no-build`, pulling a previous published tag
-  with `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/app-update-platform` first, or
+  with `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/applish` first, or
   rebuild from an older commit).
 - See [`deploy/README.md`](../deploy/README.md) for exact commands.
 

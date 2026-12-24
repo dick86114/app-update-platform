@@ -1,4 +1,4 @@
-module github.com/dick86114/app-update-platform/server
+module github.com/dick86114/applish/server
 
 go 1.22
 

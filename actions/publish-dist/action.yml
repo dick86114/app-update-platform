@@ -1,5 +1,5 @@
 name: 'Publish app distribution artifact'
-description: 'Upload an installer artifact and update manifest to the app-update-platform distribution server.'
+description: 'Upload an installer artifact and update manifest to the applish distribution server.'
 author: 'dick86114'
 
 inputs:

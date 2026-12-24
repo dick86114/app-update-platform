@@ -44,6 +44,7 @@ describe('login and session', () => {
     expect(img).toHaveAttribute('decoding', 'async');
     expect(img).not.toHaveAttribute('draggable', 'true');
     expect(mark?.querySelector('svg')).toBeNull();
+    expect(screen.getByText('applish')).toHaveClass('login-kicker');
   });
 
   it('validates the token and maps 401 / 429 / 503 login errors', async () => {

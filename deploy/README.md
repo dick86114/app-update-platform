@@ -1,9 +1,9 @@
 # dist-publisher Deployment & Rollback Runbook
 
-This runbook installs the app update distribution platform on an Alibaba Cloud
-ECS instance that already runs OpenResty. It contains **templates and
-placeholders only** — replace `download.example.com`, certificate paths and
-token hashes before running anything. No real secrets belong in this repository.
+This runbook installs applish on an Alibaba Cloud ECS instance that already
+runs OpenResty. It contains **templates and placeholders only** — replace
+`download.example.com`, certificate paths and token hashes before running
+anything. No real secrets belong in this repository.
 
 The deployment itself is a separate step (P5) and requires explicit owner
 confirmation and access. The commands below are written to be safe to run in
@@ -477,8 +477,8 @@ is a few seconds (the host port is loopback-only anyway).
 Tag images before updating so you can roll back:
 
 ```bash
-docker tag app-update-platform/dist-publisher:latest \
-  app-update-platform/dist-publisher:v0.0.1
+docker tag applish/dist-publisher:latest \
+  applish/dist-publisher:v0.0.1
 ```
 
 ### 4.1.6 Backup and rollback (Docker Compose)
@@ -518,9 +518,9 @@ docker compose -f deploy/docker-compose.yml up -d --no-build
   # or, with an image you tagged earlier:
   DIST_IMAGE_TAG="v0.0.1" docker compose -f deploy/docker-compose.yml up -d --no-build
   # or, with a published Docker Hub image (section 4.2.3):
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="0.1.0" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="0.1.0" \
     docker compose -f deploy/docker-compose.yml pull && \
-  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="0.1.0" \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="0.1.0" \
     docker compose -f deploy/docker-compose.yml up -d --no-build
   ```
 
@@ -531,7 +531,7 @@ docker compose -f deploy/docker-compose.yml up -d --no-build
 
   ```bash
   docker compose -f deploy/docker-compose.yml down
-  docker image rm app-update-platform/dist-publisher:latest   # optional
+  docker image rm applish/dist-publisher:latest   # optional
   ```
 
   `/srv/app-dist` and `deploy/dist-publisher.env` remain for inspection or a
@@ -575,9 +575,9 @@ update `deploy/dist-publisher.env` first (for example add
 at `https://download.<main-domain>/admin`:
 
 ```bash
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull && \
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml up -d --force-recreate
 curl -fsS https://download.<main-domain>/api/v1/health   # {"status":"ok"}
 ```
@@ -615,8 +615,8 @@ builds the root `Dockerfile` for `linux/amd64` and `linux/arm64` and publishes
 the image to Docker Hub as:
 
 ```
-<DOCKERHUB_USERNAME>/app-update-platform:<version>
-<DOCKERHUB_USERNAME>/app-update-platform:latest    # stable versions only
+<DOCKERHUB_USERNAME>/applish:<version>
+<DOCKERHUB_USERNAME>/applish:latest    # stable versions only
 ```
 
 `<DOCKERHUB_USERNAME>` is supplied by a repository secret — no Docker Hub
@@ -633,7 +633,7 @@ New repository secret** and add:
 
 | Secret | Value | Notes |
 | --- | --- | --- |
-| `DOCKERHUB_USERNAME` | Docker Hub username (the namespace that owns the image) | Also forms the image repository prefix: `<username>/app-update-platform` |
+| `DOCKERHUB_USERNAME` | Docker Hub username (the namespace that owns the image) | Also forms the image repository prefix: `<username>/applish` |
 | `DOCKERHUB_TOKEN` | Docker Hub **Access Token** with **Read & Write** permission | Docker Hub → Account Settings → Security → New Access Token → Access permissions: **Read & Write**. Do not use the account password. |
 
 No other secrets are needed. The workflow uses `permissions: contents: read`
@@ -693,12 +693,12 @@ an in-flight publish (`cancel-in-progress: false`).
 `deploy/docker-compose.yml` resolves the image as:
 
 ```yaml
-image: ${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}
+image: ${DIST_IMAGE_REPO:-applish/dist-publisher}:${DIST_IMAGE_TAG:-latest}
 ```
 
-- `DIST_IMAGE_REPO` defaults to `app-update-platform/dist-publisher`, a
+- `DIST_IMAGE_REPO` defaults to `applish/dist-publisher`, a
   placeholder that only matches the local `--build` flow; it is **not** the
-  Docker Hub image name. Set it to `<DOCKERHUB_USERNAME>/app-update-platform`
+  Docker Hub image name. Set it to `<DOCKERHUB_USERNAME>/applish`
   to use a published image.
 - `DIST_IMAGE_TAG` defaults to `latest`; pin an explicit published version
   (`0.1.0`, `1.2.3-rc.1`, …) for production so upgrades are deliberate.
@@ -709,9 +709,9 @@ From the repository checkout on the ECS (with `deploy/dist-publisher.env`
 prepared as in 4.1.1):
 
 ```bash
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml up -d --no-build
 
 docker compose -f deploy/docker-compose.yml ps
@@ -722,9 +722,9 @@ docker logs dist-publisher 2>&1 | grep 'version='
 One-liner form:
 
 ```bash
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull && \
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml up -d --no-build
 ```
 
@@ -749,7 +749,7 @@ Notes:
 - **Local build remains supported**: `docker compose -f
   deploy/docker-compose.yml up -d --build` (section 4.1.2) still builds the
   root `Dockerfile` locally and tags it as
-  `${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}`.
+  `${DIST_IMAGE_REPO:-applish/dist-publisher}:${DIST_IMAGE_TAG:-latest}`.
 - **Rollback**: set `DIST_IMAGE_TAG` to a previously published version and
   repeat `pull` + `up -d --no-build`; a locally built/tagged image still works
   with `up -d --no-build` (4.1.6).
@@ -1042,5 +1042,5 @@ For a Docker Compose deployment the service step is
 | Docker Hub publish: `prepare` fails with `::error::Repository secret ... is not configured` | Add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (Read & Write) under Settings → Secrets and variables → Actions (section 4.2.1) |
 | Docker Hub publish: `Invalid version` in `prepare` | Version must be `X.Y.Z` or `X.Y.Z-prerelease`; for tag pushes the tag must start with `v` (e.g. `v0.1.0`) |
 | Docker Hub publish: arm64 build queued/failed on `ubuntu-24.04-arm` | `ubuntu-24.04-arm` requires a public repository; for a private repo switch the arm64 matrix entry to `ubuntu-latest` and add `docker/setup-qemu-action` |
-| Docker Hub pull: `pull access denied` / `manifest unknown` | Check `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/app-update-platform` and `DIST_IMAGE_TAG` matches a published tag (`latest` only exists after a stable publish); for a private Docker Hub repo run `docker login docker.io` first |
+| Docker Hub pull: `pull access denied` / `manifest unknown` | Check `DIST_IMAGE_REPO=<DOCKERHUB_USERNAME>/applish` and `DIST_IMAGE_TAG` matches a published tag (`latest` only exists after a stable publish); for a private Docker Hub repo run `docker login docker.io` first |
 | Docker Hub pull: `up` tries to build instead of using the pulled image | Use `up -d --no-build` (the compose file keeps the `build:` block for local builds) and pass the same `DIST_IMAGE_REPO`/`DIST_IMAGE_TAG` to both `pull` and `up` |

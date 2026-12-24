@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/config"
+	"github.com/dick86114/applish/server/internal/config"
 )
 
 func baseTelemetryMap() map[string]any {

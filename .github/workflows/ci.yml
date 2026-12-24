@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="ci-${GITHUB_SHA::7}"
-          IMAGE="app-update-platform/dist-publisher:${DIST_IMAGE_TAG}"
+          IMAGE="applish/dist-publisher:${DIST_IMAGE_TAG}"
           docker build --build-arg VERSION="$VERSION" -t "$IMAGE" .
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$VERSION"
           # The runtime image bakes the admin SPA in and points at it by default.
@@ -224,7 +224,7 @@ jobs:
             -e "DIST_BASE_URL=${NOADMIN_BASE}" \
             -e "DIST_TOKENS=mytoken=${TOKEN_HASH}" \
             -v "${NOADMIN_DATA}:/srv/app-dist" \
-            "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}" >/dev/null
+            "applish/dist-publisher:${DIST_IMAGE_TAG}" >/dev/null
           READY=false
           for _ in $(seq 1 30); do
             if curl -fsS "$NOADMIN_BASE/api/v1/health" >/dev/null 2>&1; then

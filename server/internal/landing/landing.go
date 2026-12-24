@@ -16,8 +16,8 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
-	"github.com/dick86114/app-update-platform/server/internal/profile"
+	"github.com/dick86114/applish/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/profile"
 )
 
 // QRCodeSize is the pixel width/height of the generated QR PNG.
@@ -686,7 +686,7 @@ button, summary { font-family: inherit; }
           </div>
           {{end}}
         </div>
-        {{if .Platforms}}<p class="stage-caption">{{.ProductName}} 当前正式版发布信息，来自本分发平台的正式版清单。</p>{{end}}
+        {{if .Platforms}}<p class="stage-caption">{{.ProductName}} 当前正式版发布信息，来自 applish 的正式版清单。</p>{{end}}
       </div>
     </div>
   </section>
@@ -829,7 +829,7 @@ button, summary { font-family: inherit; }
 <footer class="footer">
   <div class="wrap footer-in">
     <span class="footer-brand"><span class="f-mark">{{if .IconURL}}<img src="{{.IconURL}}" alt="" width="22" height="22">{{else}}<span class="mark-mono" aria-hidden="true">{{.Monogram}}</span>{{end}}</span>{{.ProductName}}{{if .FooterPlatforms}} · {{.FooterPlatforms}}{{end}}</span>
-    <span class="footer-generated">由 app-update-platform 静态生成 · 页面生成于 {{.GeneratedAt}}</span>
+    <span class="footer-generated">由 applish 静态生成 · 页面生成于 {{.GeneratedAt}}</span>
     <a href="#top">回到顶部</a>
   </div>
 </footer>

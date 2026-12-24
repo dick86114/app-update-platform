@@ -11,8 +11,8 @@
 # privileges are dropped).
 
 [Unit]
-Description=App Update Distribution Publisher (dist-publisher)
-Documentation=file:///usr/local/share/doc/app-update-platform/README.md
+Description=applish distribution publisher (dist-publisher)
+Documentation=file:///usr/local/share/doc/applish/README.md
 After=network-online.target
 Wants=network-online.target
 

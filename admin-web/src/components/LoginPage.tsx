@@ -67,7 +67,7 @@ export function LoginPage({ notice, theme, onThemeChange, onLoggedIn }: LoginPag
             <BrandMark />
           </span>
           <div>
-            <p className="login-kicker">app-update-platform</p>
+            <p className="login-kicker">applish</p>
             <h1 id="login-title">管理后台</h1>
           </div>
         </div>
