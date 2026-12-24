@@ -190,6 +190,19 @@ describe('version list and inspector', () => {
       await within(inspector).findByText('文件名只能包含字母、数字、点、下划线和连字符。'),
     ).toBeInTheDocument();
     await user.clear(filename);
+    await user.type(filename, 'MyToken-6.5.8-arm64.pkg');
+    await user.click(saveButton);
+    expect(
+      await within(inspector).findByText('安装包文件名不能修改扩展名（需保持 .dmg）。'),
+    ).toBeInTheDocument();
+    await user.clear(filename);
+    await user.type(filename, 'MyToken-6.5.8-arm64.zip');
+    await user.click(saveButton);
+    expect(
+      await within(inspector).findByText('安装包文件名不能修改扩展名（需保持 .dmg）。'),
+    ).toBeInTheDocument();
+    expect(server.calls.some((call) => call.method === 'PATCH')).toBe(false);
+    await user.clear(filename);
     await user.type(filename, 'MyToken-6.5.8-arm64-new.dmg');
     await user.click(saveButton);
     expect(

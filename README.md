@@ -26,8 +26,8 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/publish/         publish/rollback service, admin API (profile/icon/releases/publish/rollback), static serving, HTTP API
   internal/landing/         static landing page renderer (direction B) + embedded QR PNG
 admin-web/                  management console SPA (React + TypeScript + Vite, base /admin/)
-Dockerfile                  multi-stage image (Go 1.22 static binary → Alpine, UID 10001)
-.dockerignore               build context whitelist (server/ only)
+Dockerfile                  multi-stage image (Go 1.22 static binary + Node 22 admin-web build → Alpine, UID 10001)
+.dockerignore               build context whitelist (server/ + admin-web build inputs)
 deploy/
   dist-publisher.env.example   config template (hashes only, placeholders)
   dist-publisher.service       systemd unit (user appdist, sandboxed)
@@ -98,17 +98,52 @@ rollback) and [`docs/runbook.md`](docs/runbook.md) for curl examples.
 ## Docker Compose (alternative deployment)
 
 A multi-stage root `Dockerfile` builds the static binary with
-`golang:1.22-alpine` and runs it on Alpine as non-root UID/GID `10001`
-(`appdist`). `deploy/docker-compose.yml` runs it with a read-only root
-filesystem, dropped capabilities, `no-new-privileges`, a loopback-only host
-port and the `/srv/app-dist` data volume:
+`golang:1.22-alpine`, builds the management SPA with `node:22-alpine`
+(`admin-web/dist`, base `/admin/`) and copies it to
+`/usr/local/share/dist-admin`; the final `alpine:3.20` image runs as non-root
+UID/GID `10001` (`appdist`) and sets
+`DIST_ADMIN_STATIC_DIR=/usr/local/share/dist-admin` by default.
+`deploy/docker-compose.yml` runs it with a read-only root filesystem, dropped
+capabilities, `no-new-privileges`, a loopback-only host port and the
+`/srv/app-dist` data volume:
 
 ```bash
 sudo install -d -m 755 -o 10001 -g 10001 /srv/app-dist
 install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
 # edit deploy/dist-publisher.env: DIST_BASE_URL, DIST_TOKENS, DIST_PRODUCT_NAMES
+# optional admin console: DIST_ADMIN_TOKEN_SHA256=<sha256 of admin password>
 docker compose -f deploy/docker-compose.yml up -d --build
 curl -fsS http://127.0.0.1:8081/api/v1/health
+```
+
+Management console / admin API:
+
+- Set `DIST_ADMIN_TOKEN_SHA256` in `deploy/dist-publisher.env` to the SHA-256 of
+  the admin password (64 lowercase hex). Generate it with
+  `printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'`
+  (`shasum -a 256` on macOS). Put **only the hash** in the env file; never
+  commit, log or store the plaintext password. Leave it unset to keep the admin
+  API disabled (`503 admin_not_configured`).
+- `DIST_ADMIN_STATIC_DIR` defaults to `/usr/local/share/dist-admin`, where the
+  image already contains the built `admin-web` SPA; override it only if you
+  mount the files elsewhere.
+- Compose loads the entire `env_file`, so `DIST_ADMIN_TOKEN_SHA256` and
+  `DIST_ADMIN_STATIC_DIR` pass through without editing
+  `deploy/docker-compose.yml`.
+- Product profiles (`/srv/app-dist/profiles/`) and uploaded icons
+  (`/srv/app-dist/public/p/<product>/assets/`) live in the data directory and
+  must be included in backups.
+
+Upgrade from a published Docker Hub image: update `deploy/dist-publisher.env`
+first, then pull and recreate the container so the new env file is loaded, and
+sign in at `https://<domain>/admin`:
+
+```bash
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml pull && \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml up -d --force-recreate
+# verify: https://<domain>/admin (management console login) and /api/v1/health
 ```
 
 See [`deploy/README.md`](deploy/README.md#41-docker-compose-deployment-alternative-to-sections-34)
@@ -143,7 +178,7 @@ Pull a published image and deploy it (local `--build` remains supported):
 DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull
 DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
-  docker compose -f deploy/docker-compose.yml up -d --no-build
+  docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate
 ```
 
 `deploy/docker-compose.yml` resolves the image as

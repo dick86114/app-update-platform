@@ -27,6 +27,13 @@ interface EditableAsset {
   displayName: string;
 }
 
+// PATCH /releases requires an asset rename to keep the existing extension; the
+// server compares extensions case-insensitively.
+function extensionOf(name: string): string {
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(idx).toLowerCase() : '';
+}
+
 interface InspectorProps {
   productId: string;
   release: Release;
@@ -121,7 +128,15 @@ export function Inspector({
     if (urlErr) next.releasePageURL = urlErr;
     assets.forEach((a, i) => {
       const filename = a.filename.trim();
-      const filenameErr = validateFilename(release.platform, filename);
+      const original = release.assets[i];
+      const originalExt = original ? extensionOf(original.filename) : '';
+      const newExt = extensionOf(filename);
+      let filenameErr: string | null = null;
+      if (filename && originalExt && newExt && newExt !== originalExt) {
+        filenameErr = `安装包文件名不能修改扩展名（需保持 ${originalExt}）。`;
+      } else {
+        filenameErr = validateFilename(release.platform, filename);
+      }
       if (filenameErr) {
         next[`asset-${i}-filename`] = filenameErr;
       } else if (assets.some((other, j) => j < i && other.filename.trim() === filename)) {

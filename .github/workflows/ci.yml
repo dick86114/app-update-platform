@@ -50,6 +50,11 @@ jobs:
       DIST_HOST_PORT: "18081"
       DIST_BASE_URL: http://127.0.0.1:18081
       DIST_TOKEN: ci-smoke-token
+      # CI-only throwaway management password for the admin smoke test. This is
+      # NOT a real credential: never reuse it, and never put a real admin
+      # password in this workflow. The container is ephemeral and loopback-only.
+      DIST_ADMIN_TEST_TOKEN: ci-admin-test-only
+      DIST_NOADMIN_PORT: "18082"
     steps:
       - uses: actions/checkout@v4
 
@@ -57,20 +62,30 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="ci-${GITHUB_SHA::7}"
-          docker build --build-arg VERSION="$VERSION" -t "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}" .
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}")" = "$VERSION"
+          IMAGE="app-update-platform/dist-publisher:${DIST_IMAGE_TAG}"
+          docker build --build-arg VERSION="$VERSION" -t "$IMAGE" .
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$VERSION"
+          # The runtime image bakes the admin SPA in and points at it by default.
+          IMAGE_ENV="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE")"
+          grep -qx 'DIST_ADMIN_STATIC_DIR=/usr/local/share/dist-admin' <<<"$IMAGE_ENV"
+          # The unprivileged appdist user can read the built SPA shell.
+          docker run --rm --user 10001:10001 --entrypoint /bin/sh "$IMAGE" \
+            -c 'test -r /usr/local/share/dist-admin/index.html && grep -q "/admin/assets/" /usr/local/share/dist-admin/index.html'
 
       - name: Prepare temporary env file and data dir
         run: |
           set -euo pipefail
           TOKEN_HASH="$(printf '%s' "$DIST_TOKEN" | sha256sum | awk '{print $1}')"
+          ADMIN_TOKEN_HASH="$(printf '%s' "$DIST_ADMIN_TEST_TOKEN" | sha256sum | awk '{print $1}')"
           cp deploy/dist-publisher.env.example deploy/dist-publisher.env
           sed -i \
             -e "s|^DIST_BASE_URL=.*|DIST_BASE_URL=${DIST_BASE_URL}|" \
             -e "s|^DIST_TOKENS=.*|DIST_TOKENS=mytoken=${TOKEN_HASH}|" \
             deploy/dist-publisher.env
           # Option 2 mode so the smoke test can read manifests/files/landing page on 8081.
-          printf '\nDIST_SERVE_STATIC=true\n' >> deploy/dist-publisher.env
+          # Enable the admin console with the CI-only test token hash (never a
+          # real password); the env file itself is never printed.
+          printf '\nDIST_SERVE_STATIC=true\nDIST_ADMIN_TOKEN_SHA256=%s\n' "$ADMIN_TOKEN_HASH" >> deploy/dist-publisher.env
           DATA_DIR="$(mktemp -d)"
           echo "DATA_DIR=$DATA_DIR" >> "$GITHUB_ENV"
           sudo chown -R 10001:10001 "$DATA_DIR"
@@ -123,10 +138,132 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             "$DIST_BASE_URL/files/mytoken/mac/0.0.1/MyToken-0.0.1.dmg")" = 405
 
+      - name: Admin console, session and API smoke
+        run: |
+          set -euo pipefail
+          fail() { echo "ADMIN SMOKE FAIL: $*" >&2; exit 1; }
+          BASE="$DIST_BASE_URL"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+
+          # GET /admin redirects to /admin/.
+          STATUS="$(curl -sS -o /dev/null -D "$TMP/admin.headers" -w '%{http_code}' "$BASE/admin")"
+          [ "$STATUS" = 302 ] || fail "GET /admin status=$STATUS, want 302"
+          tr -d '\r' < "$TMP/admin.headers" > "$TMP/admin.headers.clean"
+          grep -qiE '^location: /admin/$' "$TMP/admin.headers.clean" \
+            || fail "GET /admin missing Location: /admin/"
+
+          # GET /admin/ serves the SPA shell referencing /admin/assets/.
+          STATUS="$(curl -sS -o "$TMP/index.html" -D "$TMP/index.headers" -w '%{http_code}' "$BASE/admin/")"
+          [ "$STATUS" = 200 ] || fail "GET /admin/ status=$STATUS, want 200"
+          tr -d '\r' < "$TMP/index.headers" > "$TMP/index.headers.clean"
+          grep -qi '^content-type: text/html' "$TMP/index.headers.clean" \
+            || fail "GET /admin/ Content-Type is not text/html"
+          grep -q '/admin/assets/' "$TMP/index.html" \
+            || fail "GET /admin/ HTML does not reference /admin/assets/"
+
+          # SPA fallback: a non-asset client route returns the same index.html.
+          STATUS="$(curl -sS -o "$TMP/spa.html" -w '%{http_code}' "$BASE/admin/some/route")"
+          [ "$STATUS" = 200 ] || fail "GET /admin/some/route status=$STATUS, want 200"
+          cmp -s "$TMP/index.html" "$TMP/spa.html" \
+            || fail "SPA fallback body differs from /admin/ index.html"
+
+          # Unauthenticated management API request is rejected.
+          STATUS="$(curl -sS -o "$TMP/unauth.json" -w '%{http_code}' "$BASE/api/v1/admin/products")"
+          [ "$STATUS" = 401 ] || fail "unauthenticated GET /api/v1/admin/products status=$STATUS, want 401"
+
+          # Log in with the CI-only test token; the cookie value stays out of the log.
+          printf '{"token":"%s"}' "$DIST_ADMIN_TEST_TOKEN" > "$TMP/login.json"
+          STATUS="$(curl -sS -o "$TMP/login.body" -D "$TMP/login.headers" -c "$TMP/cookies.jar" -w '%{http_code}' \
+            -H 'Content-Type: application/json' --data-binary "@$TMP/login.json" \
+            "$BASE/api/v1/admin/login")"
+          [ "$STATUS" = 200 ] || fail "POST /api/v1/admin/login status=$STATUS, want 200"
+          COOKIE_LINE="$(tr -d '\r' < "$TMP/login.headers" | grep -i '^set-cookie: dist_admin_session=' | head -n 1 || true)"
+          [ -n "$COOKIE_LINE" ] || fail "login response missing Set-Cookie dist_admin_session"
+          grep -qi 'httponly' <<<"$COOKIE_LINE" || fail "session cookie missing HttpOnly"
+          grep -qi 'samesite=strict' <<<"$COOKIE_LINE" || fail "session cookie missing SameSite=Strict"
+          grep -qi 'path=/' <<<"$COOKIE_LINE" || fail "session cookie missing Path=/"
+          [ -s "$TMP/cookies.jar" ] || fail "login did not store the session cookie"
+
+          # Authenticated GETs: products and the configured product's releases.
+          STATUS="$(curl -sS -o "$TMP/products.json" -b "$TMP/cookies.jar" -w '%{http_code}' \
+            "$BASE/api/v1/admin/products")"
+          [ "$STATUS" = 200 ] || fail "authenticated GET /api/v1/admin/products status=$STATUS, want 200"
+          grep -Eq '"product"[[:space:]]*:[[:space:]]*"mytoken"' "$TMP/products.json" \
+            || fail "products response does not list mytoken"
+
+          STATUS="$(curl -sS -o "$TMP/releases.json" -b "$TMP/cookies.jar" -w '%{http_code}' \
+            "$BASE/api/v1/admin/products/mytoken/releases")"
+          [ "$STATUS" = 200 ] || fail "authenticated GET /api/v1/admin/products/mytoken/releases status=$STATUS, want 200"
+          grep -Eq '"product"[[:space:]]*:[[:space:]]*"mytoken"' "$TMP/releases.json" \
+            || fail "releases response missing product mytoken"
+          grep -Eq '"version"[[:space:]]*:[[:space:]]*"0\.0\.1"' "$TMP/releases.json" \
+            || fail "releases response missing published version 0.0.1"
+
+      - name: Admin disabled smoke (no DIST_ADMIN_TOKEN_SHA256)
+        run: |
+          set -euo pipefail
+          fail() { echo "ADMIN-DISABLED SMOKE FAIL: $*" >&2; exit 1; }
+          NOADMIN_BASE="http://127.0.0.1:${DIST_NOADMIN_PORT}"
+          # Data dir is chowned to the container user (10001); response files
+          # stay in a runner-owned temp dir.
+          NOADMIN_DATA="$(mktemp -d)"
+          sudo chown -R 10001:10001 "$NOADMIN_DATA"
+          NOADMIN_TMP="$(mktemp -d)"
+          trap 'docker rm -f dist-publisher-noadmin >/dev/null 2>&1 || true; sudo rm -rf "$NOADMIN_DATA"; rm -rf "$NOADMIN_TMP"' EXIT
+          TOKEN_HASH="$(printf '%s' "$DIST_TOKEN" | sha256sum | awk '{print $1}')"
+          # Same image and hardening as compose, but with no admin token hash.
+          docker run -d --name dist-publisher-noadmin \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 \
+            -p "127.0.0.1:${DIST_NOADMIN_PORT}:8081" \
+            -e DIST_LISTEN_ADDR=0.0.0.0:8081 \
+            -e DIST_DATA_DIR=/srv/app-dist \
+            -e "DIST_BASE_URL=${NOADMIN_BASE}" \
+            -e "DIST_TOKENS=mytoken=${TOKEN_HASH}" \
+            -v "${NOADMIN_DATA}:/srv/app-dist" \
+            "app-update-platform/dist-publisher:${DIST_IMAGE_TAG}" >/dev/null
+          READY=false
+          for _ in $(seq 1 30); do
+            if curl -fsS "$NOADMIN_BASE/api/v1/health" >/dev/null 2>&1; then
+              READY=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" != true ]; then
+            docker logs dist-publisher-noadmin >&2 || true
+            fail "container did not become healthy"
+          fi
+          HEALTH_BODY="$(curl -fsS "$NOADMIN_BASE/api/v1/health")"
+          grep -q '"status":"ok"' <<<"$HEALTH_BODY"
+
+          # Admin API returns 503 admin_not_configured without a token hash.
+          for PATH_SUFFIX in /api/v1/admin/products /api/v1/admin/session /api/v1/admin/; do
+            STATUS="$(curl -sS -o "$NOADMIN_TMP/body" -w '%{http_code}' "$NOADMIN_BASE$PATH_SUFFIX")"
+            [ "$STATUS" = 503 ] || fail "GET $PATH_SUFFIX status=$STATUS, want 503"
+            grep -Eq '"error"[[:space:]]*:[[:space:]]*"admin_not_configured"' "$NOADMIN_TMP/body" \
+              || fail "GET $PATH_SUFFIX missing admin_not_configured"
+          done
+
+          # /admin serves the backend's 503 configuration hint page (no paths).
+          for ADMIN_PATH in /admin /admin/; do
+            STATUS="$(curl -sS -o "$NOADMIN_TMP/body" -w '%{http_code}' "$NOADMIN_BASE$ADMIN_PATH")"
+            [ "$STATUS" = 503 ] || fail "GET $ADMIN_PATH status=$STATUS, want 503"
+            grep -q '管理后台尚未启用' "$NOADMIN_TMP/body" \
+              || fail "GET $ADMIN_PATH missing configuration hint page"
+            if grep -q '/usr/local/share/dist-admin' "$NOADMIN_TMP/body"; then
+              fail "GET $ADMIN_PATH leaked the admin static directory path"
+            fi
+          done
+
       - name: Clean up
         if: always()
         run: |
           export DIST_HOST_DATA_DIR="${DATA_DIR:-/srv/app-dist}"
+          docker rm -f dist-publisher-noadmin >/dev/null 2>&1 || true
           docker compose -f deploy/docker-compose.yml down --remove-orphans || true
           rm -f deploy/dist-publisher.env
           if [ -n "${DATA_DIR:-}" ]; then sudo rm -rf "$DATA_DIR"; fi
