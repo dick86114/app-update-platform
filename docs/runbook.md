@@ -43,6 +43,9 @@ Full details:
 sudo install -d -m 755 -o 10001 -g 10001 /srv/app-dist   # container runs as UID/GID 10001
 install -m 600 deploy/dist-publisher.env.example deploy/dist-publisher.env
 # edit deploy/dist-publisher.env: DIST_BASE_URL, DIST_TOKENS, DIST_PRODUCT_NAMES
+# optional admin console: DIST_ADMIN_TOKEN_SHA256=<sha256 of admin password>
+#   printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'   # macOS: shasum -a 256
+#   only the hash goes in the env file; never commit/log the plaintext.
 
 # build / start / update (rebuilds image; host /srv/app-dist is preserved)
 DIST_IMAGE_VERSION="$(git describe --tags --always --dirty)" \
@@ -56,6 +59,25 @@ docker compose -f deploy/docker-compose.yml down
 # roll back to an image tag built earlier
 DIST_IMAGE_TAG=v0.0.1 docker compose -f deploy/docker-compose.yml up -d --no-build
 ```
+
+- The image builds `admin-web/` with Node 22 and bakes the SPA into
+  `/usr/local/share/dist-admin` (`DIST_ADMIN_STATIC_DIR` default). Compose
+  loads `env_file` wholesale, so `DIST_ADMIN_TOKEN_SHA256` and
+  `DIST_ADMIN_STATIC_DIR` pass through without editing
+  `deploy/docker-compose.yml`.
+- Upgrade from a published image: update `deploy/dist-publisher.env` first,
+  then pull and recreate, and sign in at `https://<domain>/admin`:
+
+  ```bash
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+    docker compose -f deploy/docker-compose.yml pull && \
+  DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+    docker compose -f deploy/docker-compose.yml up -d --force-recreate
+  ```
+
+- Backups: `/srv/app-dist/profiles/` (product profile JSON) and
+  `/srv/app-dist/public/p/<product>/assets/` (uploaded icons) live in the
+  data directory — include both in the data-directory backup.
 
 - Compose loads `deploy/dist-publisher.env` (600, gitignored) and overrides
   `DIST_LISTEN_ADDR=0.0.0.0:8081` and `DIST_DATA_DIR=/srv/app-dist` inside the
@@ -101,8 +123,12 @@ versions only; prerelease `X.Y.Z-*` never updates `latest`).
   DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
     docker compose -f deploy/docker-compose.yml pull
   DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
-    docker compose -f deploy/docker-compose.yml up -d --no-build
+    docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate
   ```
+
+  The `--force-recreate` reloads `deploy/dist-publisher.env` (for example a
+  newly added `DIST_ADMIN_TOKEN_SHA256`); after upgrading, verify
+  `https://download.<main-domain>/admin` login and `/api/v1/health`.
 
   `DIST_IMAGE_REPO` defaults to the placeholder
   `app-update-platform/dist-publisher` (local build only); always set it to
@@ -152,7 +178,8 @@ This atomically points `latest.json` at the existing
 ## Management console (`/admin`) and admin API
 
 Enable the management API by setting `DIST_ADMIN_TOKEN_SHA256` to the SHA-256
-of the admin password (never store the plaintext in the env file):
+of the admin password (never store the plaintext in the env file, repository
+or logs; only the 64-character lowercase hex hash goes in):
 
 ```bash
 printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'   # macOS: shasum -a 256
@@ -165,6 +192,12 @@ the built admin SPA from `DIST_ADMIN_STATIC_DIR` (default
 there) and proxy `/admin` to `127.0.0.1:8081` in OpenResty
 (`deploy/openresty/app-dist.conf`). Sessions are in memory, so a restart logs
 everyone out.
+
+Docker Compose upgrade steps: update `deploy/dist-publisher.env` first (add
+`DIST_ADMIN_TOKEN_SHA256`), then `docker compose -f deploy/docker-compose.yml
+pull && docker compose -f deploy/docker-compose.yml up -d --force-recreate`,
+and verify by opening `https://download.<main-domain>/admin` and signing in
+with the plaintext password.
 
 Quick curl smoke (cookie jar in a temp file):
 

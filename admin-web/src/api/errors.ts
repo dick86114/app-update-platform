@@ -43,6 +43,7 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_min_supported_version: '最低支持版本不合法：需为语义版本且不高于当前版本。',
   invalid_release_page_url: '发布页地址不合法：需为 http/https 绝对地址且不含用户名密码。',
   invalid_assets: '安装包信息不完整。',
+  invalid_display_name: '安装包显示名不合法（不超过 80 字节单行）。',
   too_many_assets: '单个版本的安装包数量超过上限。',
   invalid_arch: '架构不合法或与平台不匹配。',
   invalid_filename: '文件名不合法：仅允许字母、数字、._-，且不能以点开头或包含 ..，扩展名需符合平台要求。',

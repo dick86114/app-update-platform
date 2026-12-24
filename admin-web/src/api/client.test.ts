@@ -458,6 +458,11 @@ describe('error mapping', () => {
     expect(describeError(new ApiError(400, 'invalid_filename', 'bad filename'))).toContain(
       '文件名不合法',
     );
+    expect(
+      describeError(
+        new ApiError(400, 'invalid_display_name', 'assets[arm64].displayName: exceeds 80 bytes'),
+      ),
+    ).toContain('安装包显示名不合法');
     expect(describeError(new ApiError(400, 'invalid_icon', 'bad icon'))).toContain('图标不合法');
     expect(describeError(new ApiError(500, 'internal_error', 'boom'))).toContain('服务端');
     expect(describeError(new ApiError(422, 'weird_error', 'something English'))).toBe(

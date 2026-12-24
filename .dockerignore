@@ -1,9 +1,18 @@
-# The image only needs the Go server sources under server/.
-# Whitelist that directory and keep everything else (git metadata, deploy
-# env files, local data, docs, CI, caches) out of the build context.
+# The image needs the Go server sources under server/ and the admin-web build
+# inputs (package files, config and src/). Whitelist those paths and keep
+# everything else (git metadata, deploy env files, local data, docs, CI,
+# caches, screenshots) out of the build context.
 *
 !server
 !server/**
+!admin-web
+!admin-web/package.json
+!admin-web/package-lock.json
+!admin-web/index.html
+!admin-web/tsconfig.json
+!admin-web/vite.config.ts
+!admin-web/src
+!admin-web/src/**
 
 # Build outputs and test artifacts inside server/
 server/dist-publisher
@@ -11,3 +20,17 @@ server/**/*_test.go
 server/**/*.test
 server/**/*.out
 server/**/.DS_Store
+
+# Local admin-web dependencies/build output are rebuilt inside the image
+# (`npm ci && npm run build`); never send them to the build daemon.
+admin-web/node_modules
+admin-web/dist
+admin-web/dist-ssr
+admin-web/coverage
+
+# Defensive exclusions for common local artifacts (also covered by the
+# whitelist above): caches, screenshots and OS noise.
+.build
+screenshots
+**/node_modules
+**/.DS_Store

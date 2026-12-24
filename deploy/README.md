@@ -138,8 +138,10 @@ Edit `/etc/app-dist/dist-publisher.env`:
 - `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional initial display name)
 - `DIST_ADMIN_TOKEN_SHA256=<sha256-of-admin-password>` (optional; enables
   `/admin` and `/api/v1/admin/*`; generate with
-  `printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'`; leave
-  unset to keep the management API disabled)
+  `printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'` —
+  `shasum -a 256` on macOS; only the hash goes in the env file, never the
+  plaintext in the repository or logs; leave unset to keep the management API
+  disabled)
 - `DIST_ADMIN_STATIC_DIR` (optional, default `/usr/local/share/dist-admin`;
   directory with the built admin SPA `index.html` + `assets/`)
 - Leave `DIST_SERVE_STATIC` unset/false in production.
@@ -171,9 +173,11 @@ Instead of installing the binary and systemd unit (sections 3–4), run
 dist-publisher as a hardened container with Docker Compose. This requires
 Docker Engine with the Compose v2 plugin (`docker compose`) on the host; the
 image is built locally from this repository's root `Dockerfile`
-(multi-stage `golang:1.22-alpine` → `alpine:3.20`, static binary,
-`CGO_ENABLED=0`, non-root user `appdist` UID/GID `10001`). The systemd
-deployment remains supported; pick one or the other per host.
+(multi-stage `golang:1.22-alpine` static binary with `CGO_ENABLED=0` +
+`node:22-alpine` build of `admin-web/` → `alpine:3.20` runtime, non-root user
+`appdist` UID/GID `10001`; the built SPA is copied to
+`/usr/local/share/dist-admin` and `DIST_ADMIN_STATIC_DIR` defaults there).
+The systemd deployment remains supported; pick one or the other per host.
 
 ### 4.1.1 Prepare directories and configuration
 
@@ -205,7 +209,11 @@ Edit `deploy/dist-publisher.env`:
 - `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional initial display name)
 - `DIST_ADMIN_TOKEN_SHA256=<sha256-of-admin-password>` (optional; enables the
   management console and `/api/v1/admin/*`; see section 4.1.7)
-- `DIST_ADMIN_STATIC_DIR` (optional, default `/usr/local/share/dist-admin`)
+- `DIST_ADMIN_STATIC_DIR` (optional, default `/usr/local/share/dist-admin`,
+  where the image already bakes in the built `admin-web` SPA)
+- Compose loads the whole `env_file` into the container, so
+  `DIST_ADMIN_TOKEN_SHA256` and `DIST_ADMIN_STATIC_DIR` need no edit to
+  `deploy/docker-compose.yml`.
 - Keep `DIST_LISTEN_ADDR=127.0.0.1:8081` and `DIST_DATA_DIR=/srv/app-dist`
   unchanged. Compose's `environment:` overrides `DIST_LISTEN_ADDR` to
   `0.0.0.0:8081` inside the container and pins `DIST_DATA_DIR=/srv/app-dist`
@@ -233,7 +241,10 @@ docker compose -f deploy/docker-compose.yml up -d --build
 The compose file provides:
 
 - build context: repository root (`..`) with `Dockerfile` at the root (the
-  root `.dockerignore` keeps only `server/` in the build context);
+  root `.dockerignore` whitelists `server/` plus the `admin-web/` build inputs
+  — `package.json`, `package-lock.json`, `index.html`, `tsconfig.json`,
+  `vite.config.ts` and `src/` — and excludes `admin-web/node_modules`,
+  `admin-web/dist` and local artifacts);
 - container listens on `0.0.0.0:8081`; host port is published only on
   loopback: `127.0.0.1:${DIST_HOST_PORT:-8081}:8081` (override with
   `DIST_HOST_PORT=...`);
@@ -282,8 +293,10 @@ ls -la /srv/app-dist/manifests/mytoken/mac/stable/
 
 ### 4.1.4 OpenResty integration — two options
 
-The OpenResty template `deploy/openresty/app-dist.conf` is unchanged. Choose
-the option that matches where OpenResty runs.
+The OpenResty template `deploy/openresty/app-dist.conf` works for both
+options (it proxies `/admin` and all `/api/` methods to Go, which validates
+methods per endpoint, and serves `/manifests/` `/files/` `/p/` as static
+aliases). Choose the option that matches where OpenResty runs.
 
 #### Option ① (recommended): static `alias` + `/api/` reverse proxy
 
@@ -295,7 +308,9 @@ as described in section 5:
   (directories 0755, files 0644; dist-publisher sets these modes itself);
 - OpenResty proxies `/api/` (including `/api/v1/health` and
   `/api/v1/admin/*`) and `/admin` to `http://127.0.0.1:8081`, where compose
-  publishes the container port on host loopback;
+  publishes the container port on host loopback (the management SPA is baked
+  into the image at `/usr/local/share/dist-admin`, so OpenResty does not need
+  the data directory to serve `/admin`);
 - if OpenResty itself runs in a container, mount the same host directory into
   it read-only at the same path
   (`-v /srv/app-dist:/srv/app-dist:ro`), and see the networking note below for
@@ -436,7 +451,9 @@ curl -fsS http://127.0.0.1:8081/api/v1/health
 ```
 
 To update from a published Docker Hub image instead of rebuilding locally, see
-section 4.2.3 (`pull` + `up -d --no-build` with an explicit `DIST_IMAGE_TAG`).
+section 4.2.3 (`pull` + `up -d --no-build --force-recreate` with an explicit
+`DIST_IMAGE_TAG`); `--force-recreate` reloads `deploy/dist-publisher.env` when
+you add or change variables such as `DIST_ADMIN_TOKEN_SHA256`.
 
 `up -d --build` rebuilds the image and recreates the changed container; the
 bind-mounted `/srv/app-dist` and `deploy/dist-publisher.env` are untouched, so
@@ -523,12 +540,36 @@ DIST_ADMIN_TOKEN_SHA256=<64 lowercase hex>
 # optional: DIST_ADMIN_STATIC_DIR=/usr/local/share/dist-admin
 ```
 
-Restart / recreate the container so the env change takes effect
-(`docker compose -f deploy/docker-compose.yml up -d --force-recreate`). For
-a systemd binary install, place the built `admin-web/dist` files in
+Restart / recreate the container so the env change takes effect:
+
+```bash
+# After editing deploy/dist-publisher.env (e.g. adding DIST_ADMIN_TOKEN_SHA256):
+docker compose -f deploy/docker-compose.yml up -d --force-recreate
+# Verify /admin in a browser: https://download.<main-domain>/admin
+```
+
+For a systemd binary install, place the built `admin-web/dist` files in
 `/usr/local/share/dist-admin` (readable by `appdist`) or point
 `DIST_ADMIN_STATIC_DIR` elsewhere, and make sure the OpenResty template's
 `/admin` and `/api/` locations are present (`deploy/openresty/app-dist.conf`).
+The Docker image already contains the built SPA at the default path, so
+`DIST_ADMIN_STATIC_DIR` normally needs no change.
+
+To upgrade an existing Docker Compose deployment from a published image,
+update `deploy/dist-publisher.env` first (for example add
+`DIST_ADMIN_TOKEN_SHA256`), then pull and recreate the container, and sign in
+at `https://download.<main-domain>/admin`:
+
+```bash
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml pull && \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+  docker compose -f deploy/docker-compose.yml up -d --force-recreate
+curl -fsS https://download.<main-domain>/api/v1/health   # {"status":"ok"}
+```
+
+Put only the hash in `deploy/dist-publisher.env`; never commit, log or store
+the plaintext admin password.
 
 - Without `DIST_ADMIN_TOKEN_SHA256`, `/api/v1/admin/*` returns
   `503 admin_not_configured` and `/admin` shows a friendly installation hint
@@ -542,8 +583,9 @@ a systemd binary install, place the built `admin-web/dist` files in
   validates methods per endpoint. Uploaded icons are served from
   `/p/<product>/assets/icon-<sha12>.<png|jpg>` with immutable caching.
 - Product profiles (`/srv/app-dist/profiles/<product>.json`) and uploaded
-  icons (`/srv/app-dist/public/p/<product>/assets/`) are part of the data
-  directory — include `profiles/` in backups (section 7).
+  icons (`/srv/app-dist/public/p/<product>/assets/`) live in the data
+  directory — include both `profiles/` and `public/p/<product>/assets/` in
+  backups (section 7).
 
 Role of the console: edit product name/tagline/website/releases links and
 upload/remove the icon; edit release notes, mandatory flag, minimum supported
@@ -683,6 +725,13 @@ Notes:
 - `pull` and `up -d --no-build` leave the bind-mounted `/srv/app-dist` and
   `deploy/dist-publisher.env` untouched, so manifests, installers, landing
   pages and token hashes are preserved.
+- **Upgrade with new env vars** (for example `DIST_ADMIN_TOKEN_SHA256` when
+  moving to image `0.2.0`): edit `deploy/dist-publisher.env` first, then
+  `docker compose -f deploy/docker-compose.yml pull && docker compose -f
+  deploy/docker-compose.yml up -d --force-recreate` (recreate is required for
+  `env_file` changes), and verify by signing in at
+  `https://download.<main-domain>/admin` (the image serves the admin SPA from
+  `/usr/local/share/dist-admin` via `DIST_ADMIN_STATIC_DIR`).
 - **Local build remains supported**: `docker compose -f
   deploy/docker-compose.yml up -d --build` (section 4.1.2) still builds the
   root `Dockerfile` locally and tags it as
