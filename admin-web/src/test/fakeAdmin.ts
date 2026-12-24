@@ -1,4 +1,5 @@
 import type {
+  AnalyticsResponse,
   CleanupCandidate,
   CleanupSkipped,
   ProductProfile,
@@ -36,6 +37,8 @@ export interface FakeProduct {
   cleanup?: FakeCleanupOverride;
   /** Orphan candidates reported by sweep. */
   sweepCandidates?: SweepCandidate[];
+  /** Explicit analytics payload override (fixed payload or per-days builder). */
+  analytics?: AnalyticsResponse | ((days: number) => AnalyticsResponse);
 }
 
 export interface FakeCall {
@@ -229,6 +232,321 @@ export function sampleProduct(): FakeProduct {
         ],
       }),
     ],
+  };
+}
+
+function dateOffset(endDate: string, offsetDays: number): string {
+  const [year, month, day] = endDate.split('-').map(Number);
+  const base = Date.UTC(year, month - 1, day);
+  const d = new Date(base + offsetDays * 86_400_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+/**
+ * Deterministic sample analytics payload matching the plan §2.1 JSON contract.
+ * Values follow simple formulas so range switches (7/30/90/180) produce
+ * predictable, verifiable data.
+ */
+export function sampleAnalytics(
+  product = 'mytoken',
+  days = 30,
+  generatedAt = '2026-12-24T12:00:00Z',
+): AnalyticsResponse {
+  const endDate = '2026-12-24';
+  const daily: AnalyticsResponse['daily'] = [];
+  const updateFrequency: AnalyticsResponse['updateFrequency'] = [];
+  for (let i = 0; i < days; i += 1) {
+    const d = days - 1 - i; // 0 = today (2026-12-24)
+    const date = dateOffset(endDate, -d);
+    const active = d === 0 ? 42 : 30 + d;
+    const mac = d === 0 ? 26 : Math.round(active * 0.62);
+    const android = active - mac;
+    const newInstalls = d === 0 ? 3 : 1;
+    const updates = d === 0 ? 5 : 2 + (d % 3);
+    const downloads = d === 0 ? 4 : 2;
+    const checks = d === 0 ? 15 : 10 + (d % 5);
+    daily.push({
+      date,
+      active,
+      byPlatform: { mac, android },
+      newInstalls,
+      updates,
+      downloads,
+      checks,
+    });
+    updateFrequency.push({
+      date,
+      updates,
+      updatesPerActive: Number((updates / Math.max(1, active)).toFixed(3)),
+    });
+  }
+
+  return {
+    product,
+    generatedAt,
+    days,
+    latestVersions: { mac: '6.6.0', android: '6.6.0' },
+    sampleNote:
+      '活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数',
+    totals: {
+      activeInstalls: { '1d': 42, '7d': 88, '30d': 130 },
+      stickinessDauMau: 0.32,
+      knownInstalls: 160,
+      newInstalls: 12,
+      returningInstalls: 118,
+      inactiveInstalls30d: 18,
+      updates: 27,
+      downloads: 64,
+      checks: 210,
+      updatesPerActive: 0.21,
+    },
+    daily,
+    platforms: [
+      { platform: 'mac', activeInstalls: 84, share: 0.65 },
+      { platform: 'android', activeInstalls: 46, share: 0.35 },
+    ],
+    segments: {
+      archs: [
+        { platform: 'mac', arch: 'arm64', installs: 70, share: 0.83 },
+        { platform: 'mac', arch: 'x86_64', installs: 14, share: 0.17 },
+        { platform: 'android', arch: 'arm64-v8a', installs: 46, share: 1 },
+      ],
+      osVersions: [
+        { platform: 'mac', osVersion: '26.1', installs: 50, share: 0.6 },
+        { platform: 'mac', osVersion: '15.4', installs: 34, share: 0.4 },
+        { platform: 'android', osVersion: '15', installs: 30, share: 0.65 },
+        { platform: 'android', osVersion: '14', installs: 16, share: 0.35 },
+      ],
+      locales: [
+        { locale: 'zh-CN', installs: 90, share: 0.69 },
+        { locale: 'en-US', installs: 40, share: 0.31 },
+      ],
+    },
+    versionDistribution: [
+      {
+        version: '6.6.0',
+        platform: 'mac',
+        installs: 60,
+        share: 0.71,
+        isLatest: true,
+        outdated: false,
+      },
+      {
+        version: '6.5.9',
+        platform: 'mac',
+        installs: 24,
+        share: 0.29,
+        isLatest: false,
+        outdated: true,
+      },
+      {
+        version: '6.6.0',
+        platform: 'android',
+        installs: 30,
+        share: 0.65,
+        isLatest: true,
+        outdated: false,
+      },
+      {
+        version: '6.5.8',
+        platform: 'android',
+        installs: 16,
+        share: 0.35,
+        isLatest: false,
+        outdated: true,
+      },
+    ],
+    adoption: [
+      {
+        version: '6.6.0',
+        platform: 'mac',
+        publishedAt: '2026-12-20T03:00:00Z',
+        daysSinceRelease: 4,
+        installs: 60,
+        shareOfActive: 0.71,
+        share24h: 0.42,
+        share7d: 0.71,
+        dailyInstalls: [
+          { date: '2026-12-20', installs: 18, share: 0.35 },
+          { date: '2026-12-21', installs: 30, share: 0.5 },
+          { date: '2026-12-22', installs: 40, share: 0.62 },
+          { date: '2026-12-23', installs: 52, share: 0.69 },
+          { date: '2026-12-24', installs: 60, share: 0.71 },
+        ],
+      },
+      {
+        version: '6.6.0',
+        platform: 'android',
+        publishedAt: '2026-12-21T03:00:00Z',
+        daysSinceRelease: 3,
+        installs: 30,
+        shareOfActive: 0.65,
+        share24h: 0.38,
+        share7d: 0.65,
+        dailyInstalls: [
+          { date: '2026-12-21', installs: 12, share: 0.28 },
+          { date: '2026-12-22', installs: 20, share: 0.45 },
+          { date: '2026-12-23', installs: 26, share: 0.58 },
+          { date: '2026-12-24', installs: 30, share: 0.65 },
+        ],
+      },
+    ],
+    stale: [
+      {
+        version: '6.5.9',
+        platform: 'mac',
+        installs: 24,
+        share: 0.29,
+        versionsBehind: 1,
+        releasedAt: '2026-12-10T03:00:00Z',
+        daysSinceRelease: 14,
+      },
+      {
+        version: '6.5.8',
+        platform: 'android',
+        installs: 16,
+        share: 0.35,
+        versionsBehind: 1,
+        releasedAt: '2026-12-05T03:00:00Z',
+        daysSinceRelease: 19,
+      },
+    ],
+    updateEvents: [
+      { from: '6.5.9', to: '6.6.0', platform: 'mac', count: 14 },
+      { from: '6.5.8', to: '6.6.0', platform: 'android', count: 9 },
+      { from: '6.5.7', to: '6.5.9', platform: 'mac', count: 4 },
+    ],
+    updateFrequency,
+    releaseAdoption: { p50Hours: 18.5, p75Hours: 42, p90Hours: 96 },
+    updateFunnel: { checks: 210, downloads: 64, updatedDevices: 23, firstLaunchNewVersion: 8 },
+    retention: {
+      cohorts: [
+        {
+          cohortDate: '2026-12-10',
+          newInstalls: 5,
+          d1: { eligible: 5, retained: 4, rate: 0.8 },
+          d7: { eligible: 5, retained: 3, rate: 0.6 },
+          d30: { eligible: 0, retained: 0, rate: 0 },
+        },
+        {
+          cohortDate: '2026-12-15',
+          newInstalls: 4,
+          d1: { eligible: 4, retained: 3, rate: 0.75 },
+          d7: { eligible: 4, retained: 2, rate: 0.5 },
+          d30: { eligible: 0, retained: 0, rate: 0 },
+        },
+        {
+          cohortDate: '2026-12-20',
+          newInstalls: 3,
+          d1: { eligible: 3, retained: 2, rate: 0.667 },
+          d7: { eligible: 0, retained: 0, rate: 0 },
+          d30: { eligible: 0, retained: 0, rate: 0 },
+        },
+      ],
+      d1Rate: 0.75,
+      d7Rate: 0.56,
+      d30Rate: 0,
+    },
+    downloads: [
+      {
+        version: '6.6.0',
+        platform: 'mac',
+        filename: 'MyToken-6.6.0-arm64.dmg',
+        count: 34,
+        web: 22,
+        app: 12,
+        lastDownloadedAt: '2026-12-24T09:30:00Z',
+      },
+      {
+        version: '6.6.0',
+        platform: 'android',
+        filename: 'MyToken-6.6.0-android.apk',
+        count: 18,
+        web: 11,
+        app: 7,
+        lastDownloadedAt: '2026-12-24T08:15:00Z',
+      },
+      {
+        version: '6.5.9',
+        platform: 'mac',
+        filename: 'MyToken-6.5.9-arm64.dmg',
+        count: 12,
+        web: 9,
+        app: 3,
+        lastDownloadedAt: '2026-12-23T20:10:00Z',
+      },
+    ],
+    checks: [
+      { version: '6.6.0', platform: 'mac', count: 120 },
+      { version: '6.5.9', platform: 'mac', count: 55 },
+      { version: '6.6.0', platform: 'android', count: 35 },
+    ],
+    telemetry: { installsKnown: 160, lastHeartbeatAt: '2026-12-24T11:40:00Z' },
+  };
+}
+
+/** Analytics payload for a product with no heartbeat sample yet, but live request counts. */
+export function emptySampleAnalytics(
+  product = 'mytoken',
+  days = 30,
+  generatedAt = '2026-12-24T12:00:00Z',
+): AnalyticsResponse {
+  const base = sampleAnalytics(product, days, generatedAt);
+  return {
+    ...base,
+    totals: {
+      ...base.totals,
+      activeInstalls: { '1d': 0, '7d': 0, '30d': 0 },
+      stickinessDauMau: 0,
+      knownInstalls: 0,
+      newInstalls: 0,
+      returningInstalls: 0,
+      inactiveInstalls30d: 0,
+      updates: 0,
+      updatesPerActive: 0,
+      downloads: 12,
+      checks: 30,
+    },
+    daily: base.daily.map((point) => ({
+      ...point,
+      active: 0,
+      byPlatform: { mac: 0, android: 0 },
+      newInstalls: 0,
+      updates: 0,
+    })),
+    platforms: [],
+    segments: { archs: [], osVersions: [], locales: [] },
+    versionDistribution: [],
+    adoption: [],
+    stale: [],
+    updateEvents: [],
+    updateFrequency: base.updateFrequency.map((point) => ({
+      ...point,
+      updates: 0,
+      updatesPerActive: 0,
+    })),
+    releaseAdoption: { p50Hours: null, p75Hours: null, p90Hours: null },
+    updateFunnel: {
+      checks: 30,
+      downloads: 12,
+      updatedDevices: 0,
+      firstLaunchNewVersion: 0,
+    },
+    retention: { cohorts: [], d1Rate: 0, d7Rate: 0, d30Rate: 0 },
+    downloads: [
+      {
+        version: '6.6.0',
+        platform: 'mac',
+        filename: 'MyToken-6.6.0-arm64.dmg',
+        count: 12,
+        web: 8,
+        app: 4,
+        lastDownloadedAt: '2026-12-24T09:30:00Z',
+      },
+    ],
+    checks: [{ version: '6.6.0', platform: 'mac', count: 30 }],
+    telemetry: { installsKnown: 0, lastHeartbeatAt: null },
   };
 }
 
@@ -446,6 +764,9 @@ export class FakeAdminServer {
 
   async handle(method: string, url: string, body: unknown): Promise<HandleResult> {
     const sub = this.parseSub(url);
+    const queryIndex = sub.indexOf('?');
+    const path = queryIndex === -1 ? sub : sub.slice(0, queryIndex);
+    const query = new URLSearchParams(queryIndex === -1 ? '' : sub.slice(queryIndex + 1));
     this.calls.push({ method, path: sub, body });
 
     if (this.nextFailure) {
@@ -458,7 +779,7 @@ export class FakeAdminServer {
       }
     }
 
-    if (method === 'POST' && sub === '/login') {
+    if (method === 'POST' && path === '/login') {
       const payload = readJson(body);
       if (payload.token === this.token) {
         this.authenticated = true;
@@ -466,11 +787,11 @@ export class FakeAdminServer {
       }
       return { status: 401, body: { error: 'invalid_token', message: 'invalid admin token' } };
     }
-    if (method === 'POST' && sub === '/logout') {
+    if (method === 'POST' && path === '/logout') {
       this.authenticated = false;
       return { status: 204 };
     }
-    if (method === 'GET' && sub === '/session') {
+    if (method === 'GET' && path === '/session') {
       if (!this.authenticated) {
         return { status: 401, body: { error: 'unauthorized', message: 'authentication required' } };
       }
@@ -481,7 +802,7 @@ export class FakeAdminServer {
       return { status: 401, body: { error: 'unauthorized', message: 'authentication required' } };
     }
 
-    if (method === 'GET' && sub === '/products') {
+    if (method === 'GET' && path === '/products') {
       return {
         status: 200,
         body: {
@@ -501,7 +822,7 @@ export class FakeAdminServer {
       };
     }
 
-    if (method === 'POST' && sub === '/products') {
+    if (method === 'POST' && path === '/products') {
       const payload = readJson(body);
       const newProductId = typeof payload.product === 'string' ? payload.product.trim() : '';
       if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(newProductId)) {
@@ -537,7 +858,7 @@ export class FakeAdminServer {
       return { status: 201, body: { product: newProductId, token, profile } };
     }
 
-    const rawParts = sub.split('/').filter(Boolean);
+    const rawParts = path.split('/').filter(Boolean);
     const parts = rawParts.map((part) => decodeURIComponent(part));
     if (parts[0] !== 'products' || !parts[1]) {
       return { status: 404, body: { error: 'not_found', message: 'unknown endpoint' } };
@@ -572,6 +893,17 @@ export class FakeAdminServer {
       product.token = token;
       product.updatedAt = '2026-12-24T12:05:00Z';
       return { status: 200, body: { product: productId, token } };
+    }
+
+    if (method === 'GET' && parts.length === 3 && parts[2] === 'analytics') {
+      const daysRaw = query.get('days');
+      const days = daysRaw === null || daysRaw === '' ? 30 : Number(daysRaw);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        return { status: 400, body: { error: 'invalid_days', message: 'days must be 1-365' } };
+      }
+      const override = product.analytics;
+      const payload = typeof override === 'function' ? override(days) : override;
+      return { status: 200, body: payload ?? sampleAnalytics(productId, days) };
     }
 
     if (method === 'GET' && parts.length === 3 && parts[2] === 'storage') {

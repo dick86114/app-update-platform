@@ -3,6 +3,7 @@ import {
   createProduct,
   deleteIcon,
   deleteRelease,
+  getAnalytics,
   getReleases,
   getRetention,
   getSession,
@@ -26,6 +27,7 @@ import {
   createSampleAdmin,
   FakeXMLHttpRequest,
   makeRelease,
+  sampleAnalytics,
   sampleProfile,
   type FakeAdminServer,
 } from '../test/fakeAdmin';
@@ -473,6 +475,145 @@ describe('product management, storage and cleanup API', () => {
     expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({ dryRun: false });
     expect(sweepExecuted.deleted).toHaveLength(1);
     expect(sweepExecuted.freedBytes).toBe(12000000);
+  });
+});
+
+describe('analytics API', () => {
+  it('fetches analytics with encoded product and days query', async () => {
+    const payload = sampleAnalytics('mytoken', 90);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, payload),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await getAnalytics('my-product', 90);
+    const [url, init] = lastCall(fetchMock);
+    expect(url).toBe('/api/v1/admin/products/my-product/analytics?days=90');
+    expect(init.method).toBe('GET');
+    expect(init.credentials).toBe('same-origin');
+    expect(res.product).toBe('mytoken');
+    expect(res.days).toBe(90);
+    expect(res.totals.activeInstalls['1d']).toBe(42);
+    expect(res.versionDistribution).toHaveLength(4);
+    expect(res.retention.cohorts[0].d1.rate).toBe(0.8);
+    expect(res.telemetry).toEqual({ installsKnown: 160, lastHeartbeatAt: '2026-12-24T11:40:00Z' });
+  });
+
+  it('defaults days to 30 and tolerates partial payloads with zero values', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, {
+        product: 'mytoken',
+        generatedAt: '2026-12-24T12:00:00Z',
+        days: 30,
+        totals: { activeInstalls: { '1d': 3 } },
+        retention: {
+          cohorts: [
+            {
+              cohortDate: '2026-12-20',
+              newInstalls: 2,
+              d1: { eligible: 2, retained: 1, rate: 0.5 },
+              d7: null,
+            },
+          ],
+        },
+        segments: { locales: [{ locale: 'zh-CN', installs: 2 }] },
+        telemetry: { installsKnown: 3, lastHeartbeatAt: null },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await getAnalytics('my-product');
+    expect(lastCall(fetchMock)[0]).toBe('/api/v1/admin/products/my-product/analytics?days=30');
+    expect(res.product).toBe('mytoken');
+    expect(res.generatedAt).toBe('2026-12-24T12:00:00Z');
+    expect(res.days).toBe(30);
+    expect(res.latestVersions).toEqual({});
+    expect(res.sampleNote).toBe(
+      '活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数',
+    );
+    expect(res.totals.activeInstalls).toEqual({ '1d': 3, '7d': 0, '30d': 0 });
+    expect(res.totals.stickinessDauMau).toBe(0);
+    expect(res.totals.downloads).toBe(0);
+    expect(res.daily).toEqual([]);
+    expect(res.platforms).toEqual([]);
+    expect(res.segments.archs).toEqual([]);
+    expect(res.segments.locales).toEqual([{ locale: 'zh-CN', installs: 2, share: 0 }]);
+    expect(res.retention.cohorts[0]).toEqual({
+      cohortDate: '2026-12-20',
+      newInstalls: 2,
+      d1: { eligible: 2, retained: 1, rate: 0.5 },
+      d7: { eligible: 0, retained: 0, rate: 0 },
+      d30: { eligible: 0, retained: 0, rate: 0 },
+    });
+    expect(res.retention.d1Rate).toBe(0);
+    expect(res.releaseAdoption).toEqual({ p50Hours: null, p75Hours: null, p90Hours: null });
+    expect(res.updateFunnel).toEqual({
+      checks: 0,
+      downloads: 0,
+      updatedDevices: 0,
+      firstLaunchNewVersion: 0,
+    });
+    expect(res.telemetry).toEqual({ installsKnown: 3, lastHeartbeatAt: null });
+    expect(res.segments.locales[0].share).toBe(0);
+  });
+
+  it('keeps optional d14 retention and nullable latency fields when present', async () => {
+    const base = sampleAnalytics('mytoken', 30);
+    const payload = {
+      ...base,
+      releaseAdoption: { p50Hours: null, p75Hours: 12.5, p90Hours: 48 },
+      retention: {
+        cohorts: base.retention.cohorts.map((cohort) => ({
+          ...cohort,
+          d14: { eligible: 4, retained: 2, rate: 0.5 },
+        })),
+        d1Rate: 0.75,
+        d7Rate: 0.56,
+        d14Rate: 0.5,
+        d30Rate: 0,
+      },
+    };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(200, payload),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await getAnalytics('mytoken', 30);
+    expect(res.releaseAdoption).toEqual({ p50Hours: null, p75Hours: 12.5, p90Hours: 48 });
+    expect(res.retention.d14Rate).toBe(0.5);
+    expect(res.retention.cohorts[0].d14).toEqual({ eligible: 4, retained: 2, rate: 0.5 });
+  });
+
+  it('rejects non-object analytics responses and maps analytics error codes', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, []))
+      .mockResolvedValueOnce(
+        jsonResponse(400, { error: 'invalid_days', message: 'days must be 1-365' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getAnalytics('mytoken', 30)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response',
+      status: 200,
+    });
+    await expect(getAnalytics('mytoken', 3650)).rejects.toMatchObject({
+      code: 'invalid_days',
+      status: 400,
+    });
+    expect(
+      describeError(new ApiError(400, 'invalid_days', 'days must be 1-365')),
+    ).toBe('统计范围不合法：请选择 7/30/90/180 天（服务端支持 1–365 天）。');
+    expect(describeError(new ApiError(400, 'invalid_range', ''))).toBe(
+      '统计时间范围不合法：请选择 7/30/90/180 天。',
+    );
+    expect(describeError(new ApiError(400, 'invalid_query', ''))).toBe(
+      '请求参数不合法，请检查时间范围后重试。',
+    );
+    expect(describeError(new ApiError(503, 'analytics_unavailable', ''))).toBe(
+      '数据统计暂时不可用，请稍后重试。',
+    );
   });
 });
 
