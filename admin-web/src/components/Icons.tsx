@@ -148,6 +148,47 @@ export function IconPlus(props: IconProps) {
   );
 }
 
+export function IconDatabase(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <ellipse cx="12" cy="5.5" rx="7" ry="2.8" />
+      <path d="M5 5.5v6.2c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8V5.5" />
+      <path d="M5 11.7v6.3c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-6.3" />
+    </LineIcon>
+  );
+}
+
+export function IconTrash(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <path d="M4 7h16" />
+      <path d="M9 7V4.8h6V7" />
+      <path d="M6.5 7l.8 12h9.4l.8-12" />
+      <path d="M10 10.5v5M14 10.5v5" />
+    </LineIcon>
+  );
+}
+
+export function IconCopy(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <rect x="8.5" y="8.5" width="11" height="11" rx="2" />
+      <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5" />
+    </LineIcon>
+  );
+}
+
+export function IconRefresh(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <path d="M20 11a8 8 0 0 0-13.7-5.3L4 8" />
+      <path d="M4 4v4h4" />
+      <path d="M4 13a8 8 0 0 0 13.7 5.3L20 16" />
+      <path d="M20 20v-4h-4" />
+    </LineIcon>
+  );
+}
+
 /** Inline brand mark used on the login screen and empty states. */
 export function BrandMark(props: IconProps) {
   return (

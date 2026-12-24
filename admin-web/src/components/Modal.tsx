@@ -9,7 +9,7 @@ interface ModalProps {
   labelledBy: string;
   children: ReactNode;
   variant?: 'sheet' | 'dialog';
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   busy?: boolean;
   initialFocusSelector?: string;
 }
@@ -100,7 +100,11 @@ export function Modal({
     >
       <div
         ref={dialogRef}
-        className={variant === 'sheet' ? 'sheet' : `dialog ${size === 'sm' ? 'dialog-sm' : ''}`}
+        className={
+          variant === 'sheet'
+            ? 'sheet'
+            : `dialog ${size === 'sm' ? 'dialog-sm' : size === 'lg' ? 'dialog-lg' : ''}`
+        }
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}

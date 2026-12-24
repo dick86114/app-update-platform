@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { deleteIcon, updateProfile, uploadIcon } from '../api/client';
+import { deleteIcon, rotateProductToken, updateProfile, uploadIcon } from '../api/client';
 import { ApiError, describeError } from '../api/errors';
-import type { ProductProfile } from '../api/types';
+import type { ProductProfile, ProductSource } from '../api/types';
+import { productSourceLabel } from '../lib/format';
 import {
   validateHttpURL,
   validateIconFile,
@@ -11,17 +12,28 @@ import {
 import { IconClose } from './Icons';
 import { Modal } from './Modal';
 import { ProductIcon } from './ProductIcon';
+import { TokenReveal } from './TokenReveal';
 
 interface ProductModalProps {
   productId: string;
   profile: ProductProfile;
+  source: ProductSource;
+  canRotateToken: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
 
 type IconMode = 'keep' | 'upload' | 'remove';
+type Stage = 'edit' | 'rotate-confirm' | 'token';
 
-export function ProductModal({ productId, profile, onClose, onSaved }: ProductModalProps) {
+export function ProductModal({
+  productId,
+  profile,
+  source,
+  canRotateToken,
+  onClose,
+  onSaved,
+}: ProductModalProps) {
   const [name, setName] = useState(profile.name);
   const [tagline, setTagline] = useState(profile.tagline);
   const [websiteURL, setWebsiteURL] = useState(profile.websiteURL);
@@ -32,8 +44,47 @@ export function ProductModal({ productId, profile, onClose, onSaved }: ProductMo
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [stage, setStage] = useState<Stage>('edit');
+  const [rotating, setRotating] = useState(false);
+  const [rotateError, setRotateError] = useState<string | null>(null);
+  const [plainToken, setPlainToken] = useState<string | null>(null);
   const iconInputRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const tokenCopyRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (stage === 'rotate-confirm') confirmButtonRef.current?.focus({ preventScroll: true });
+    else if (stage === 'token') tokenCopyRef.current?.focus({ preventScroll: true });
+  }, [stage]);
+
+  const handleClose = () => {
+    if (saving || rotating) return;
+    if (stage === 'rotate-confirm') {
+      setStage('edit');
+      setRotateError(null);
+      return;
+    }
+    setPlainToken(null);
+    setStage('edit');
+    onClose();
+  };
+
+  const handleConfirmRotate = async () => {
+    if (rotating || !canRotateToken) return;
+    setRotating(true);
+    setRotateError(null);
+    try {
+      const result = await rotateProductToken(productId);
+      setPlainToken(result.token);
+      setStage('token');
+      setRotating(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      setRotateError(describeError(err));
+      setRotating(false);
+    }
+  };
 
   useEffect(
     () => () => {
@@ -154,12 +205,14 @@ export function ProductModal({ productId, profile, onClose, onSaved }: ProductMo
 
   return (
     <Modal
-      onClose={onClose}
+      onClose={handleClose}
       labelledBy="product-title"
       variant="dialog"
-      busy={saving}
+      busy={saving || rotating}
       initialFocusSelector="#prod-name"
     >
+      {stage === 'edit' ? (
+        <>
       <header className="dialog-head">
         <div>
           <h2 id="product-title">产品信息</h2>
@@ -170,7 +223,7 @@ export function ProductModal({ productId, profile, onClose, onSaved }: ProductMo
           type="button"
           aria-label="关闭产品信息窗口"
           disabled={saving}
-          onClick={onClose}
+          onClick={handleClose}
         >
           <IconClose />
         </button>
@@ -248,6 +301,51 @@ export function ProductModal({ productId, profile, onClose, onSaved }: ProductMo
             {errors.icon}
           </p>
         ) : null}
+
+        <section className="token-section" aria-labelledby="product-source-title">
+          <div className="source-row">
+            <h3 id="product-source-title" className="group-title">
+              发布令牌与来源
+            </h3>
+            <span className={`badge ${source === 'registry' ? 'badge-current' : 'badge-beta'}`}>
+              {source}
+            </span>
+            <span className="source-text">{productSourceLabel(source)}</span>
+          </div>
+          {canRotateToken ? (
+            <>
+              <p className="help">
+                该产品由后台新增（registry），发布令牌保存在服务端且仅存 SHA-256。轮换后旧令牌立即失效，使用旧令牌的发布脚本需要更新。
+              </p>
+              <button
+                className="btn btn-secondary btn-sm rotate-token-btn"
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setRotateError(null);
+                  setStage('rotate-confirm');
+                }}
+              >
+                重新生成发布令牌
+              </button>
+            </>
+          ) : (
+            <>
+              <p id="env-token-help" className="help">
+                该产品由 .env 的 DIST_TOKENS 管理，无法在后台轮换发布令牌；如需轮换请在服务端修改配置并重启。
+              </p>
+              <button
+                className="btn btn-secondary btn-sm rotate-token-btn"
+                type="button"
+                disabled
+                aria-describedby="env-token-help"
+                title="由 .env 的 DIST_TOKENS 管理，无法在后台轮换"
+              >
+                重新生成发布令牌
+              </button>
+            </>
+          )}
+        </section>
 
         <div className="field">
           <label htmlFor="prod-name">产品名称</label>
@@ -349,13 +447,93 @@ export function ProductModal({ productId, profile, onClose, onSaved }: ProductMo
       </div>
 
       <footer className="dialog-foot">
-        <button className="btn btn-secondary" type="button" disabled={saving} onClick={onClose}>
+        <button className="btn btn-secondary" type="button" disabled={saving} onClick={handleClose}>
           取消
         </button>
         <button className="btn btn-primary" type="button" disabled={saving} onClick={() => void handleSave()}>
           {saving ? '正在保存…' : '保存产品信息'}
         </button>
       </footer>
+        </>
+      ) : stage === 'rotate-confirm' ? (
+        <>
+          <header className="dialog-head">
+            <div>
+              <h2 id="product-title">重新生成发布令牌</h2>
+              <p>轮换后旧令牌立即失效，使用旧令牌的发布脚本需要更新为新令牌。</p>
+            </div>
+            <button
+              className="icon-btn"
+              type="button"
+              aria-label="关闭产品信息窗口"
+              disabled={rotating}
+              onClick={handleClose}
+            >
+              <IconClose />
+            </button>
+          </header>
+          <div className="dialog-body">
+            <p>
+              确认重新生成产品 <strong>{productId}</strong> 的发布令牌？
+            </p>
+            <div className="banner banner-warning" role="alert">
+              旧令牌会立即失效，新令牌仅在生成后展示一次；请确认可以立即更新使用该令牌的发布脚本。
+            </div>
+            {rotateError ? (
+              <div className="banner banner-error" role="alert">
+                {rotateError}
+              </div>
+            ) : null}
+          </div>
+          <footer className="dialog-foot">
+            <button
+              className="btn btn-secondary"
+              type="button"
+              disabled={rotating}
+              onClick={() => {
+                setRotateError(null);
+                setStage('edit');
+              }}
+            >
+              取消
+            </button>
+            <button
+              ref={confirmButtonRef}
+              className="btn btn-danger"
+              type="button"
+              disabled={rotating}
+              onClick={() => void handleConfirmRotate()}
+            >
+              {rotating ? '正在生成…' : '确认重新生成'}
+            </button>
+          </footer>
+        </>
+      ) : (
+        <>
+          <header className="dialog-head">
+            <div>
+              <h2 id="product-title">新的发布令牌</h2>
+              <p>产品 {productId} 的旧令牌已失效，请立即复制并更新发布配置。</p>
+            </div>
+            <button
+              className="icon-btn"
+              type="button"
+              aria-label="关闭并丢弃令牌"
+              onClick={handleClose}
+            >
+              <IconClose />
+            </button>
+          </header>
+          <div className="dialog-body">
+            <TokenReveal token={plainToken ?? ''} copyButtonRef={tokenCopyRef} />
+          </div>
+          <footer className="dialog-foot">
+            <button className="btn btn-primary" type="button" onClick={handleClose}>
+              我已保存，关闭
+            </button>
+          </footer>
+        </>
+      )}
     </Modal>
   );
 }

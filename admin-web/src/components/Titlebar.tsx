@@ -7,16 +7,20 @@ interface TitlebarProps {
   products: ProductSummary[];
   product: ProductSummary;
   host: string;
+  context: string;
   onSwitchProduct: (product: string) => void;
   onOpenProductModal: () => void;
+  onOpenCreateProduct: () => void;
 }
 
 export function Titlebar({
   products,
   product,
   host,
+  context,
   onSwitchProduct,
   onOpenProductModal,
+  onOpenCreateProduct,
 }: TitlebarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const switchRef = useRef<HTMLDivElement>(null);
@@ -106,12 +110,26 @@ export function Titlebar({
                 </span>
                 <span>编辑产品信息…</span>
               </button>
+              <button
+                className="menu-item"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenCreateProduct();
+                }}
+              >
+                <span className="mi-plus" aria-hidden="true">
+                  <IconPlus />
+                </span>
+                <span>新增产品…</span>
+              </button>
               <p className="menu-note">当前环境已接入 {products.length} 个产品。</p>
             </div>
           ) : null}
         </div>
         <span className="tb-divider" aria-hidden="true" />
-        <span className="tb-context">版本与发布</span>
+        <span className="tb-context">{context}</span>
       </div>
       <div className="tb-center meta">
         <span className="dot dot-green" aria-hidden="true" />

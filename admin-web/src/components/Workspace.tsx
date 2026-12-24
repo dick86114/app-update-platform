@@ -3,8 +3,10 @@ import { getReleases, listProducts, rollbackRelease } from '../api/client';
 import { ApiError, describeError } from '../api/errors';
 import type { ProductProfile, ProductSummary, Release, SessionInfo } from '../api/types';
 import {
+  canRotateProductToken,
   defaultSelectionKey,
   platformLabel,
+  productSourceOf,
   releaseKey,
   sortReleases,
   versionLabel,
@@ -13,9 +15,11 @@ import type { ThemeMode } from '../lib/theme';
 import { compareSemver } from '../lib/validation';
 import { BrandMark, IconLayers, IconUpload } from './Icons';
 import { Inspector } from './Inspector';
+import { CreateProductModal } from './CreateProductModal';
 import { ProductModal } from './ProductModal';
 import { RollbackModal } from './RollbackModal';
-import { Sidebar } from './Sidebar';
+import { Sidebar, type WorkspaceView } from './Sidebar';
+import { StorageView } from './StorageView';
 import { Titlebar } from './Titlebar';
 import type { ToastKind } from './Toast';
 import { UploadModal, type PublishedInfo } from './UploadModal';
@@ -53,7 +57,8 @@ export function Workspace({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [modal, setModal] = useState<'upload' | 'product' | null>(null);
+  const [modal, setModal] = useState<'upload' | 'product' | 'create-product' | null>(null);
+  const [view, setView] = useState<WorkspaceView>('releases');
   const [rollback, setRollback] = useState<RollbackState | null>(null);
   const [focusNotesToken, setFocusNotesToken] = useState(0);
   const seqRef = useRef(0);
@@ -209,6 +214,7 @@ export function Workspace({
 
   const handlePublished = async (info: PublishedInfo) => {
     const key = `${info.platform}/${info.channel}/${info.version}`;
+    setView('releases');
     await refresh({ select: key });
     if (info.channel === 'stable') {
       showToast(`已发布 ${versionLabel(info.version)} 到 stable，公开页已更新`, 'success');
@@ -222,6 +228,14 @@ export function Workspace({
     setModal(null);
     showToast('产品信息已保存，公开页已重新生成', 'success');
   };
+
+  const handleProductCreated = useCallback(
+    async ({ product }: { product: string; profile: ProductProfile }) => {
+      setView('releases');
+      await loadAll(product);
+    },
+    [loadAll],
+  );
 
   const requestRollback = (release: Release) => {
     if (release.isLatest) {
@@ -295,16 +309,26 @@ export function Workspace({
     );
   }
 
-  if (products.length === 0 || !activeSummary) {
-    return (
-      <div className="desktop">
-        <div className="admin-window">
+  return (
+    <div className="desktop">
+      <div className="admin-window">
+        {products.length === 0 || !activeSummary ? (
           <div className="workspace-state">
             <BrandMark className="state-mark" />
             <h1>尚未配置产品</h1>
-            <p>服务端还没有可管理的产品。请先在服务端配置 DIST_TOKENS（产品发布令牌）后刷新。</p>
+            <p>
+              服务端还没有可管理的产品。点击「新增产品」生成发布令牌，或在服务端配置 DIST_TOKENS
+              后刷新。
+            </p>
             <div className="state-actions">
-              <button className="btn btn-primary" type="button" onClick={() => void loadAll()}>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => setModal('create-product')}
+              >
+                新增产品
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void loadAll()}>
                 刷新
               </button>
               <button
@@ -317,105 +341,126 @@ export function Workspace({
               </button>
             </div>
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="desktop">
-      <div className="admin-window">
-        <Titlebar
-          products={products}
-          product={activeSummary}
-          host={host}
-          onSwitchProduct={(pid) => void switchProduct(pid)}
-          onOpenProductModal={() => setModal('product')}
-        />
-        <div className="shell">
-          <Sidebar
-            profile={displayProfile}
-            productId={activeProductId}
-            releaseCount={releases ? releases.length : activeSummary.releaseCount}
-            platformCount={platformCount}
-            session={session}
-            theme={theme}
-            loggingOut={loggingOut}
-            onThemeChange={onThemeChange}
-            onLogout={onLogout}
-            onOpenUpload={() => setModal('upload')}
-            onOpenProduct={() => setModal('product')}
-          />
-
-          <main className="main">
-            <div className="main-head">
-              <div>
-                <h1>版本</h1>
-                <p>
-                  管理 {displayProfile?.name || activeProductId} 的安装包、更新日志与当前生效版本。
-                </p>
-              </div>
-              <button className="btn btn-primary" type="button" onClick={() => setModal('upload')}>
-                <IconUpload />
-                上传新安装包
-              </button>
-            </div>
-
-            {status === 'error' && releases === null ? (
-              <div className="main-state" role="alert">
-                <h2>无法加载版本</h2>
-                <p>{loadError ?? '请稍后重试。'}</p>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={() => void loadAll(activeProductId)}
-                >
-                  重试
-                </button>
-              </div>
-            ) : status === 'loading' && releases === null ? (
-              <div className="main-state" role="status">
-                <span className="spinner" aria-hidden="true" />
-                <p>正在加载 {displayProfile?.name || activeProductId} 的版本…</p>
-              </div>
-            ) : (
-              <VersionList
-                key={activeProductId}
-                releases={currentReleases}
-                selectedKey={selectedKey}
-                onSelect={handleSelect}
-                onEdit={handleEdit}
-                onRequestSetCurrent={requestSetCurrent}
-                onOpenUpload={() => setModal('upload')}
-              />
-            )}
-          </main>
-
-          {selectedRelease && releases ? (
-            <Inspector
-              key={`${activeProductId}:${releaseKey(selectedRelease)}`}
-              productId={activeProductId}
-              release={selectedRelease}
-              rollbackTarget={
-                selectedRelease.isLatest ? rollbackTargetFor(selectedRelease) : selectedRelease.version
-              }
-              focusNotesToken={focusNotesToken}
-              onSave={handleReleaseSaved}
-              onRequestRollback={requestRollback}
-              showToast={showToast}
+        ) : (
+          <>
+            <Titlebar
+              products={products}
+              product={activeSummary}
+              host={host}
+              context={view === 'storage' ? '存储与清理' : '版本与发布'}
+              onSwitchProduct={(pid) => void switchProduct(pid)}
+              onOpenProductModal={() => setModal('product')}
+              onOpenCreateProduct={() => setModal('create-product')}
             />
-          ) : (
-            <aside className="inspector inspector-empty" aria-label="版本详情与编辑">
-              <div className="insp-empty">
-                <IconLayers className="insp-empty-icon" />
-                <h2>选择版本</h2>
-                <p>从左侧列表选择一个版本，查看并编辑更新日志、安装包信息与发布设置。</p>
-              </div>
-            </aside>
-          )}
-        </div>
+            <div className={`shell ${view === 'storage' ? 'shell-storage' : ''}`}>
+              <Sidebar
+                profile={displayProfile}
+                productId={activeProductId}
+                releaseCount={releases ? releases.length : activeSummary.releaseCount}
+                platformCount={platformCount}
+                session={session}
+                theme={theme}
+                view={view}
+                loggingOut={loggingOut}
+                onThemeChange={onThemeChange}
+                onNavigate={setView}
+                onLogout={onLogout}
+                onOpenUpload={() => setModal('upload')}
+                onOpenProduct={() => setModal('product')}
+                onOpenCreateProduct={() => setModal('create-product')}
+              />
 
-        {modal === 'upload' ? (
+              {view === 'storage' ? (
+                <StorageView
+                  key={activeProductId}
+                  productId={activeProductId}
+                  productName={displayProfile?.name || activeProductId}
+                  releases={currentReleases}
+                  showToast={showToast}
+                  onChanged={() => refresh()}
+                />
+              ) : (
+                <>
+                  <main className="main">
+                    <div className="main-head">
+                      <div>
+                        <h1>版本</h1>
+                        <p>
+                          管理 {displayProfile?.name || activeProductId}{' '}
+                          的安装包、更新日志与当前生效版本。
+                        </p>
+                      </div>
+                      <button
+                        className="btn btn-primary"
+                        type="button"
+                        onClick={() => setModal('upload')}
+                      >
+                        <IconUpload />
+                        上传新安装包
+                      </button>
+                    </div>
+
+                    {status === 'error' && releases === null ? (
+                      <div className="main-state" role="alert">
+                        <h2>无法加载版本</h2>
+                        <p>{loadError ?? '请稍后重试。'}</p>
+                        <button
+                          className="btn btn-primary"
+                          type="button"
+                          onClick={() => void loadAll(activeProductId)}
+                        >
+                          重试
+                        </button>
+                      </div>
+                    ) : status === 'loading' && releases === null ? (
+                      <div className="main-state" role="status">
+                        <span className="spinner" aria-hidden="true" />
+                        <p>正在加载 {displayProfile?.name || activeProductId} 的版本…</p>
+                      </div>
+                    ) : (
+                      <VersionList
+                        key={activeProductId}
+                        releases={currentReleases}
+                        selectedKey={selectedKey}
+                        onSelect={handleSelect}
+                        onEdit={handleEdit}
+                        onRequestSetCurrent={requestSetCurrent}
+                        onOpenUpload={() => setModal('upload')}
+                      />
+                    )}
+                  </main>
+
+                  {selectedRelease && releases ? (
+                    <Inspector
+                      key={`${activeProductId}:${releaseKey(selectedRelease)}`}
+                      productId={activeProductId}
+                      release={selectedRelease}
+                      rollbackTarget={
+                        selectedRelease.isLatest
+                          ? rollbackTargetFor(selectedRelease)
+                          : selectedRelease.version
+                      }
+                      focusNotesToken={focusNotesToken}
+                      onSave={handleReleaseSaved}
+                      onRequestRollback={requestRollback}
+                      showToast={showToast}
+                    />
+                  ) : (
+                    <aside className="inspector inspector-empty" aria-label="版本详情与编辑">
+                      <div className="insp-empty">
+                        <IconLayers className="insp-empty-icon" />
+                        <h2>选择版本</h2>
+                        <p>从左侧列表选择一个版本，查看并编辑更新日志、安装包信息与发布设置。</p>
+                      </div>
+                    </aside>
+                  )}
+                </>
+              )}
+            </div>
+          </>
+        )}
+
+        {modal === 'upload' && activeSummary ? (
           <UploadModal
             productId={activeProductId}
             productName={displayProfile?.name || activeProductId}
@@ -423,13 +468,18 @@ export function Workspace({
             onPublished={handlePublished}
           />
         ) : null}
-        {modal === 'product' && displayProfile ? (
+        {modal === 'product' && displayProfile && activeSummary ? (
           <ProductModal
             productId={activeProductId}
             profile={displayProfile}
+            source={productSourceOf(activeSummary)}
+            canRotateToken={canRotateProductToken(activeSummary)}
             onClose={() => setModal(null)}
             onSaved={handleProductSaved}
           />
+        ) : null}
+        {modal === 'create-product' ? (
+          <CreateProductModal onClose={() => setModal(null)} onCreated={handleProductCreated} />
         ) : null}
         {rollback ? (
           <RollbackModal
