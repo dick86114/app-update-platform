@@ -3,6 +3,7 @@ import { formatDate } from '../lib/format';
 import type { ThemeMode } from '../lib/theme';
 import { isValidHttpURL } from '../lib/validation';
 import {
+  IconAnalytics,
   IconDatabase,
   IconExternal,
   IconLayers,
@@ -14,7 +15,7 @@ import {
 import { ProductIcon } from './ProductIcon';
 import { ThemeSwitch } from './ThemeSwitch';
 
-export type WorkspaceView = 'releases' | 'storage';
+export type WorkspaceView = 'releases' | 'storage' | 'analytics';
 
 interface SidebarProps {
   profile: ProductProfile | null;
@@ -83,6 +84,15 @@ export function Sidebar({
           <IconLayers />
           版本与发布
           <span className="nav-count">{releaseCount}</span>
+        </button>
+        <button
+          className={`nav-item ${view === 'analytics' ? 'active' : ''}`}
+          type="button"
+          aria-current={view === 'analytics' ? 'page' : undefined}
+          onClick={() => onNavigate('analytics')}
+        >
+          <IconAnalytics />
+          数据统计
         </button>
         <button
           className={`nav-item ${view === 'storage' ? 'active' : ''}`}

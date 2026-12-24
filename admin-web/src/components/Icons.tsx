@@ -178,6 +178,17 @@ export function IconCopy(props: IconProps) {
   );
 }
 
+export function IconAnalytics(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <path d="M4 20h16" />
+      <path d="M7.5 20v-6" />
+      <path d="M12 20V5" />
+      <path d="M16.5 20v-9" />
+    </LineIcon>
+  );
+}
+
 export function IconRefresh(props: IconProps) {
   return (
     <LineIcon {...props}>
