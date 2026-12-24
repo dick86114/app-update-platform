@@ -494,8 +494,11 @@ describe('analytics API', () => {
     expect(res.product).toBe('mytoken');
     expect(res.days).toBe(90);
     expect(res.totals.activeInstalls['1d']).toBe(42);
-    expect(res.versionDistribution).toHaveLength(4);
+    expect(res.versionDistribution).toHaveLength(6);
     expect(res.retention.cohorts[0].d1.rate).toBe(0.8);
+    expect(res.retention.cohorts[0].d14).toEqual({ eligible: 5, retained: 2, rate: 0.4 });
+    expect(res.retention.d14Rate).toBe(0.4);
+    expect(res.checks.some((row) => row.version === 'unknown')).toBe(true);
     expect(res.telemetry).toEqual({ installsKnown: 160, lastHeartbeatAt: '2026-12-24T11:40:00Z' });
   });
 
@@ -602,17 +605,22 @@ describe('analytics API', () => {
       code: 'invalid_days',
       status: 400,
     });
-    expect(
-      describeError(new ApiError(400, 'invalid_days', 'days must be 1-365')),
-    ).toBe('统计范围不合法：请选择 7/30/90/180 天（服务端支持 1–365 天）。');
-    expect(describeError(new ApiError(400, 'invalid_range', ''))).toBe(
-      '统计时间范围不合法：请选择 7/30/90/180 天。',
+    expect(describeError(new ApiError(400, 'invalid_days', 'days must be 1-365'))).toBe(
+      '统计范围不合法：请选择 7/30/90/180 天（服务端支持 1–365 天）。',
     );
-    expect(describeError(new ApiError(400, 'invalid_query', ''))).toBe(
-      '请求参数不合法，请检查时间范围后重试。',
+    // Other reachable analytics error codes keep their existing mappings.
+    expect(describeError(new ApiError(401, 'unauthorized', 'auth required'))).toContain(
+      '登录已失效',
     );
-    expect(describeError(new ApiError(503, 'analytics_unavailable', ''))).toBe(
-      '数据统计暂时不可用，请稍后重试。',
+    expect(describeError(new ApiError(404, 'not_found', 'missing'))).toContain('未找到对应资源');
+    expect(describeError(new ApiError(405, 'method_not_allowed', 'nope'))).toContain(
+      '不支持该操作',
+    );
+    expect(describeError(new ApiError(404, 'product_not_found', 'missing'))).toContain(
+      '未找到对应产品',
+    );
+    expect(describeError(new ApiError(400, 'invalid_product', 'bad product'))).toContain(
+      '产品 ID 不合法',
     );
   });
 });

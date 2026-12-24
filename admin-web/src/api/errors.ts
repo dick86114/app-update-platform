@@ -89,10 +89,6 @@ const CODE_MESSAGES: Record<string, string> = {
   empty_icon: '图标文件为空。',
   invalid_image: '图标图片无法解析，请更换 PNG / JPEG 文件。',
   invalid_days: '统计范围不合法：请选择 7/30/90/180 天（服务端支持 1–365 天）。',
-  invalid_range: '统计时间范围不合法：请选择 7/30/90/180 天。',
-  invalid_query: '请求参数不合法，请检查时间范围后重试。',
-  analytics_unavailable: '数据统计暂时不可用，请稍后重试。',
-  analytics_disabled: '该产品尚未启用数据统计采集，暂时无法查看统计。',
 };
 
 /** Turn any thrown value into a readable Simplified Chinese message. */

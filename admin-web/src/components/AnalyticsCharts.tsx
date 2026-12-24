@@ -1,9 +1,11 @@
 import type { AnalyticsAdoption, AnalyticsDailyPoint } from '../api/types';
 import {
+  adoptionDayOffset,
+  adoptionRelativeDayLabel,
   comparePlatforms,
-  dayOffsetLabel,
   formatCount,
   formatPercent,
+  offsetMarkerLabel,
   widthRatio,
 } from '../lib/analytics';
 import { platformLabel, versionLabel } from '../lib/format';
@@ -250,14 +252,18 @@ export function AdoptionCurveChart({ adoption }: AdoptionCurveChartProps) {
     return { x: cx, y: cy };
   });
   const polyline = linePoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const markers = points
-    .map((_, idx) => ({ label: dayOffsetLabel(idx), index: idx }))
+  const pointOffsets = points.map((_, idx) => adoptionDayOffset(adoption, idx));
+  const markers = pointOffsets
+    .map((offset, idx) => ({ label: offsetMarkerLabel(offset), index: idx }))
     .filter((item): item is { label: string; index: number } => item.label !== null);
 
   const peakInstalls = Math.max(...points.map((point) => point.installs));
   const versionText = `${versionLabel(adoption.version)}（${platformLabel(adoption.platform)}）`;
+  const startOffset = pointOffsets[0];
+  const windowNote =
+    startOffset !== null && startOffset > 0 ? `（窗口自发布后 D${startOffset} 起）` : '';
   const ariaLabel =
-    `${versionText}发布后采用曲线：${points.length} 天数据，最高活跃设备 ${formatCount(peakInstalls)} 台；` +
+    `${versionText}发布后采用曲线：${points.length} 天数据${windowNote}，最高活跃设备 ${formatCount(peakInstalls)} 台；` +
     `发布后 24 小时占比 ${formatPercent(adoption.share24h)}，7 天占比 ${formatPercent(adoption.share7d)}；` +
     '可在下方「查看采用数据表」读取逐日数值。';
 
@@ -370,7 +376,7 @@ export function AdoptionCurveChart({ adoption }: AdoptionCurveChartProps) {
           );
         })}
         {points.map((point, idx) => {
-          if (dayOffsetLabel(idx) !== null) return null;
+          if (offsetMarkerLabel(pointOffsets[idx] ?? null) !== null) return null;
           const only = points.length <= 1 || idx === 0 || idx === points.length - 1;
           if (!only) return null;
           const x = margin.left + idx * step + step / 2;
@@ -392,7 +398,7 @@ export function AdoptionCurveChart({ adoption }: AdoptionCurveChartProps) {
         <div className="table-scroll chart-table-scroll">
           <table>
             <caption className="visually-hidden">
-              {versionText} 发布后每日采用（D0 起）
+              {versionText} 发布后每日采用（相对发布日 D0）
             </caption>
             <thead>
               <tr>
@@ -403,14 +409,19 @@ export function AdoptionCurveChart({ adoption }: AdoptionCurveChartProps) {
               </tr>
             </thead>
             <tbody>
-              {points.map((point, idx) => (
-                <tr key={point.date}>
-                  <th scope="row">D{idx}</th>
-                  <td>{point.date}</td>
-                  <td>{formatCount(point.installs)}</td>
-                  <td>{formatPercent(point.share)}</td>
-                </tr>
-              ))}
+              {points.map((point, idx) => {
+                const offset = pointOffsets[idx];
+                return (
+                  <tr key={point.date}>
+                    <th scope="row">
+                      {adoptionRelativeDayLabel(offset === null ? idx : offset)}
+                    </th>
+                    <td>{point.date}</td>
+                    <td>{formatCount(point.installs)}</td>
+                    <td>{formatPercent(point.share)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

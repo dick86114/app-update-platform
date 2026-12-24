@@ -44,16 +44,16 @@ go run ./cmd/dist-publisher
 - **存储与清理视图**（侧栏工作区导航）：占用概览（安装包总计、安装包文件（files/）、磁盘剩余/总量/使用率与按平台占用）、版本存储列表（版本、大小、发布时间、versionCode、各通道 `latest` / `当前 latest` 标记、文件明细、是否可删除）、保留策略设置（自动清理开关、保留最近 N 个版本 1–100、同时保留最近 D 天内发布的版本 0–3650（0=不启用），说明「最近 N 个 ∪ 最近 D 天内发布 ∪ 任意通道 latest」并集规则；保存后 toast）、删除版本确认弹窗（latest 禁用并说明原因；说明会删除所有通道的清单与安装包并重建 history/公开页）、清理旧版本预览→确认（候选原因/skipped/预计释放空间；后端 reason code 精确映射中文）、清理未引用文件预览→确认；loading / empty / error 状态齐全。
 - **数据统计看板**（侧栏工作区导航；按实施计划 §2.1 的 `GET /products/{product}/analytics?days=N` 契约渲染，无第三方图表库，图表全部为手写内联 SVG 与 CSS）：
   - **顶部**：统计范围切换 7 / 30 / 90 / 180 天（切换重新请求并带 `days` 参数，默认 30 天）、刷新按钮、最后更新时间（`generatedAt` 与本地刷新时间）；显著的**样本提示徽标**「活跃/版本/留存为已开启匿名统计的样本 · 下载/检查为服务端请求计数」、后端 `sampleNote` 与隐私说明（仅聚合数据，不含账号、密钥、用量与个人数据）。说明 `DIST_SERVE_STATIC=false` 时下载/检查计数为 0 的口径。
-  - **A 概览指标卡**：DAU、WAU、MAU、DAU/MAU 粘性、新增设备、回访设备、沉默设备（30 天）、更新次数、下载次数、检查次数、最新版本采用率、待更新设备占比（后两项由 `versionDistribution` 的 `installs` / `isLatest` / `outdated` 推导，并展示按平台拆分）。
-  - **B 活跃与留存**：每日趋势（按平台堆叠柱，可切换 活跃 / 更新 / 下载 / 检查），峰值/范围 aria-label 与「查看每日数据表」展开表格；新装队列留存（D1/D7/D30 汇总卡 + cohort 热力表，展示 `eligible/retained/rate`；若后端额外提供可选 `d14`/`d14Rate` 则自动补 D14 列，§2.1 契约默认不含）。
-  - **C 版本与更新采用**：版本分布横向条形表（按平台，标 `最新版本` / `待更新`、install 数与占比）；版本采用曲线（下拉选择版本，SVG 柱线图展示发布后每日 `installs/share`，标 D0/D1/D7 检查点与 `share24h` / `share7d` / 当前占比，可展开采用数据表）；更新节奏（更新总次数、每活跃设备更新次数、每日更新次数与每活跃设备更新次数表）；Top from→to 迁移表（前 10 项、次数与占比）；采用时延 p50/p75/p90（小时，`null` 显示 —）。
+  - **A 概览指标卡**：DAU、WAU、MAU、DAU/MAU 粘性、新增设备、回访设备、沉默设备（30 天）、更新次数、下载次数、检查次数、最新版本采用率、待更新设备占比（后两项由 `versionDistribution` 的 `installs` / `isLatest` / `outdated` 与 `latestVersions` 推导，并展示按平台拆分；仅信任后端 `outdated` 标记，preview/超前版本不计入待更新；`latestVersions` 缺某平台时该平台显示 `—`，全部平台均无 latest 时最新版本采用率显示 `0%`、待更新设备占比显示 `—`）。
+  - **B 活跃与留存**：每日趋势（按平台堆叠柱，可切换 活跃 / 更新 / 下载 / 检查），峰值/范围 aria-label 与「查看每日数据表」展开表格；新装队列留存（D1/D7/D14/D30 汇总卡 + cohort 热力表，展示 `eligible/retained/rate`；后端恒返回 `d14`/`d14Rate`，若缺省则自动隐藏 D14 列与卡片）。
+  - **C 版本与更新采用**：版本分布横向条形表（按平台，标 `最新版本` / `待更新`（只信 `outdated`）、install 数与占比，preview/超前版本与无 stable latest 平台均不带「待更新」标记）；版本采用曲线（下拉选择版本，SVG 柱线图展示发布后每日 `installs/share`，标 D0/D1/D7 检查点与 `share24h` / `share7d` / 当前占比，可展开采用数据表；D 偏移按 `publishedAt`（UTC+8 日界）与 `dailyInstalls[].date` 的日差计算，超过 400 天保留窗口被 clamp 的旧版本会从如 D50 起显示，窗口外的 D0/D1/D7 显示 `—` 且不放标记）；更新节奏（更新总次数、每活跃设备更新次数、每日更新次数与每活跃设备更新次数表）；Top from→to 迁移表（前 10 项、次数与占比）；采用时延 p50/p75/p90（小时，`null` 显示 —）。`stale` 表在 `releasedAt` 为空（manifest 已清理）时发布时间与已发布天数均显示 `—`，不渲染「已发布 0 天」。
   - **D 更新漏斗**：检查请求 `checks`、下载请求 `downloads`、迁移设备数 `updatedDevices`、新装最新版设备数 `firstLaunchNewVersion` 并列指标卡 + 口径差异说明（服务端请求计数 vs 客户端匿名样本设备数，不可直接相除）。
   - **E 下载与检查排行**：安装包下载排行（版本 / 平台 / 安装包 / 次数与条形占比 / 网页来源 `web` / 应用内来源 `app` / `lastDownloadedAt`）与检查请求排行（版本 / 平台 / checks / 占比；UA 无法解析的版本显示「未知版本」）。
   - **F 旧版本滞留**：`stale` 表（版本、平台、活跃设备数、占比、`versionsBehind`、发布时间、已发布天数）。
   - **G 用户画像**：平台、架构、系统版本、语言分布表格与占比条形（仅匿名聚合属性）。
-  - **空态 / 加载 / 错误**：`telemetry.installsKnown === 0` 或 `lastHeartbeatAt === null` 且样本全 0 时展示「用户开启「匿名使用统计」后开始显示活跃/版本/更新数据；下载与检查统计已实时可用。」，同时下载与检查（`DIST_SERVE_STATIC=true` 时的真实计数）仍正常展示；加载态为 spinner + 骨架卡片；错误态含中文文案与重试按钮（错误码见 `src/api/errors.ts`，新增 `invalid_days` / `invalid_range` / `invalid_query` / `analytics_unavailable` / `analytics_disabled`）。
+  - **空态 / 加载 / 错误**：`telemetry.installsKnown === 0` 或 `lastHeartbeatAt === null` 且样本全 0 时展示「用户开启「匿名使用统计」后开始显示活跃/版本/更新数据；下载与检查统计已实时可用。」，同时下载与检查（`DIST_SERVE_STATIC=true` 时的真实计数）仍正常展示；加载态为 spinner + 骨架卡片；错误态含中文文案与重试按钮；数据统计可达错误码映射：`invalid_days`（400，新增）、`invalid_product`（400）、`unauthorized`（401）、`product_not_found`（404）、`not_found`（404）、`method_not_allowed`（405）、`admin_not_configured`（503）、`internal_error`（500）。
   - **可访问性**：图表均带 `role="img"` 与可读 `aria-label` 汇总，并提供 `<details>` 展开数据表；所有表格带 `caption` / `scope`；范围与趋势切换按钮使用 `aria-pressed`；控件可键盘操作，明暗主题、响应式与 `prefers-reduced-motion` 沿用现有样式体系。
-  - **已知口径/契约假设**：`retention.cohorts` 严格按 §2.1 仅含 `d1/d7/d30`（D14 为可选扩展）；`shares/rates/stickiness` 按 0–1 比例渲染为百分比；采用曲线 D0/D1/D7 以 `dailyInstalls` 索引 0/1/7 标记（发布日含在首项）。
+  - **已知口径/契约假设**：`retention.cohorts` 含 `d1/d7/d14/d30` 与汇总 `d14Rate`（后端恒返回；缺失时 D14 列/卡自动隐藏）；`shares/rates/stickiness` 按 0–1 比例渲染为百分比；采用曲线 D0/D1/D7 由 `publishedAt`（UTC+8 日界）与 `dailyInstalls[].date` 计算日差得出（不假设首项为发布日，兼容 400 天保留窗口 clamp 的旧版本）；`outdated` 由后端按「严格低于该平台 stable latest」判定，前端只信该字段。
 - **回滚 / 设为当前确认弹窗**：展示目标版本与影响说明；失败时保留弹窗并显示错误。
 - **可访问性**：所有控件有关联 label、可见焦点、键盘可操作（菜单、弹窗焦点陷阱、Esc 关闭、拖拽区 Enter/Space）、`role="alert"` 错误提示、`prefers-reduced-motion` / `prefers-reduced-transparency` / `prefers-contrast` 支持；正文 14px。
 
@@ -83,7 +83,7 @@ go run ./cmd/dist-publisher
 | POST | `/products/{product}/cleanup` | JSON `{dryRun}` → `{dryRun,keepVersions,keepDays,candidates,skipped,deleted,freedBytes}` |
 | POST | `/products/{product}/sweep` | JSON `{dryRun}` → `{dryRun,candidates,deleted,freedBytes}` |
 
-- 所有服务端错误 `{error,message}` 由 `src/api/errors.ts` 映射为中文可读提示（含 `product_exists`、`env_managed_product`、`version_is_latest`、`unsafe_path`、`file_missing`、`invalid_retention`、`product_not_found`、`invalid_product`、数据统计的 `invalid_days` / `invalid_range` / `invalid_query` / `analytics_unavailable` / `analytics_disabled` 与未知错误兜底）；未知错误回退为 HTTP 状态说明。
+- 所有服务端错误 `{error,message}` 由 `src/api/errors.ts` 映射为中文可读提示（含 `product_exists`、`env_managed_product`、`version_is_latest`、`unsafe_path`、`file_missing`、`invalid_retention`、`product_not_found`、`invalid_product`、数据统计可达码 `invalid_days`（400，新增）、`invalid_product`（400）、`unauthorized`（401）、`product_not_found`（404）、`not_found`（404）、`method_not_allowed`（405）、`admin_not_configured`（503）、`internal_error`（500）与未知错误兜底）；未知错误回退为 HTTP 状态说明。
 - 任意已认证请求返回 401 时触发全局处理：清空会话状态并回到登录页，提示「登录已过期，请重新登录。」。
 - 保存 / 回滚 / 发布 / 产品信息成功后都会重新拉取 `products` 与 `releases`，保持列表、侧栏与右侧检查器同步。
 - 前端预校验与后端规则对齐：semver、versionCode（Android 必填 > 0）、文件名 `^[A-Za-z0-9._-]+$` 且不含 `..`/不以 `.` 开头、平台扩展名（mac `.dmg`/`.zip`，android `.apk`）、安装包 ≤ 512 MiB、图标 PNG/JPEG ≤ 512 KiB、notes ≤ 100,000 字节、displayName ≤ 80 字节单行、产品名称 1–64 字节单行、副标题 ≤ 160 字节单行、http(s) URL（无 userinfo/空白/控制字符）、最低支持版本不高于当前版本。
@@ -128,7 +128,7 @@ admin-web/
       App.test.tsx           登录、列表/筛选、检查器、回滚、上传、产品信息、外观、退出等交互
       productManagement.test.tsx  新增产品、一次性令牌展示/复制/丢弃、令牌轮换与 env 禁用
       storage.test.tsx       存储列表、删除确认、保留策略、清理预览/确认、未引用文件清理与错误态
-      analytics.test.tsx     数据统计看板：概览指标卡、趋势切换与数据表、留存热力表、版本分布/采用曲线/更新节奏/迁移/时延、漏斗、下载与检查排行、旧版本滞留、用户画像、范围切换（days=7/30/90/180）、刷新、产品切换、空样本提示、可选 D14、加载/错误/重试
+      analytics.test.tsx     数据统计看板：概览指标卡、趋势切换与数据表、留存热力表（含 D14）、版本分布（preview/无 latest 平台不计待更新）、采用曲线与旧版本 D 偏移、更新节奏/迁移/时延、漏斗、下载与检查排行（含 unknown）、旧版本滞留（含空 releasedAt）、用户画像、范围切换（days=7/30/90/180）、刷新、产品切换、空样本提示、无 latest 0%/—、fake 契约校验（invalid_days/405/invalid_product/401/404）、加载/错误/重试
 ```
 
 ## 测试与 CI

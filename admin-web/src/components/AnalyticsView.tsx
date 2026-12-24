@@ -227,18 +227,31 @@ export function AnalyticsView({ productId, productName, showToast }: AnalyticsVi
   }
 
   const heartbeatEmpty = isHeartbeatEmpty(data);
-  const adoptionSummary = summarizeAdoption(data.versionDistribution);
+  const adoptionSummary = summarizeAdoption(data.versionDistribution, data.latestVersions);
   const platformAdoptionSub =
     adoptionSummary.byPlatform.length > 0
       ? adoptionSummary.byPlatform
-          .map((item) => `${platformLabel(item.platform)} ${formatPercent(item.rate)}`)
+          .map(
+            (item) =>
+              `${platformLabel(item.platform)} ${item.hasLatest ? formatPercent(item.rate) : '—'}`,
+          )
           .join(' · ')
       : '暂无版本分布样本';
-  const pendingSub =
-    adoptionSummary.totalInstalls > 0
+  const pendingValue = adoptionSummary.hasLatest
+    ? formatPercent(adoptionSummary.pendingShare)
+    : '—';
+  const pendingSub = !adoptionSummary.hasLatest
+    ? adoptionSummary.totalInstalls > 0
+      ? '暂无已知最新版本（无法计算待更新占比）'
+      : '暂无版本分布样本'
+    : adoptionSummary.knownActiveInstalls > 0
       ? `未更新到最新版本：${formatCount(adoptionSummary.outdatedInstalls)} / ${formatCount(
-          adoptionSummary.totalInstalls,
-        )} 台`
+          adoptionSummary.knownActiveInstalls,
+        )} 台${
+          adoptionSummary.knownActiveInstalls < adoptionSummary.totalInstalls
+            ? '（仅含已知 latest 平台）'
+            : ''
+        }`
       : '暂无版本分布样本';
 
   const showD14 = hasRetentionD14(data);
@@ -402,7 +415,7 @@ export function AnalyticsView({ productId, productName, showToast }: AnalyticsVi
             />
             <MetricCard
               label="待更新设备占比"
-              value={formatPercent(adoptionSummary.pendingShare)}
+              value={pendingValue}
               sub={pendingSub}
             />
           </div>
@@ -569,7 +582,7 @@ export function AnalyticsView({ productId, productName, showToast }: AnalyticsVi
                             {row.isLatest ? (
                               <span className="badge badge-current">最新版本</span>
                             ) : null}
-                            {row.outdated || !row.isLatest ? (
+                            {row.outdated ? (
                               <span className="badge badge-beta">待更新</span>
                             ) : null}
                           </span>
@@ -939,7 +952,11 @@ export function AnalyticsView({ productId, productName, showToast }: AnalyticsVi
                       </td>
                       <td>落后 {formatCount(row.versionsBehind)} 个版本</td>
                       <td className="num">{row.releasedAt ? formatDate(row.releasedAt) : '—'}</td>
-                      <td className="num">已发布 {formatCount(row.daysSinceRelease)} 天</td>
+                      <td className="num">
+                        {row.releasedAt
+                          ? `已发布 ${formatCount(row.daysSinceRelease)} 天`
+                          : '—'}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

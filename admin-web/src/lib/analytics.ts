@@ -104,6 +104,8 @@ export function isHeartbeatEmpty(data: AnalyticsResponse): boolean {
 
 export interface PlatformAdoptionSummary {
   platform: string;
+  /** True when `latestVersions` has a non-empty latest version for this platform. */
+  hasLatest: boolean;
   activeInstalls: number;
   latestInstalls: number;
   outdatedInstalls: number;
@@ -112,6 +114,10 @@ export interface PlatformAdoptionSummary {
 }
 
 export interface AdoptionSummary {
+  /** True when at least one platform present in the distribution has a known latest version. */
+  hasLatest: boolean;
+  /** Active installs on platforms that have a known latest version (pending-share denominator). */
+  knownActiveInstalls: number;
   latestInstalls: number;
   outdatedInstalls: number;
   totalInstalls: number;
@@ -120,28 +126,45 @@ export interface AdoptionSummary {
   byPlatform: PlatformAdoptionSummary[];
 }
 
+function hasPlatformLatest(
+  latestVersions: Record<string, string>,
+  platform: string,
+): boolean {
+  const latest = latestVersions[platform];
+  return typeof latest === 'string' && latest.trim() !== '';
+}
+
 /**
  * Derive latest-version adoption rate and outdated-device share from the
  * version distribution (install counts per version/platform).
+ *
+ * Only the backend's `outdated` flag is trusted for pending updates (preview /
+ * ahead-of-latest versions and platforms without a stable latest are not
+ * outdated). Platforms missing from `latestVersions` are excluded from the
+ * pending-share denominator; their per-platform adoption is shown as "—".
  */
 export function summarizeAdoption(
   distribution: AnalyticsVersionDistribution[],
+  latestVersions: Record<string, string> = {},
 ): AdoptionSummary {
   const map = new Map<
     string,
-    { active: number; latest: number; outdated: number }
+    { hasLatest: boolean; active: number; latest: number; outdated: number }
   >();
   for (const row of distribution) {
-    const entry = map.get(row.platform) ?? { active: 0, latest: 0, outdated: 0 };
+    const hasLatest = hasPlatformLatest(latestVersions, row.platform);
+    const entry = map.get(row.platform) ?? { hasLatest, active: 0, latest: 0, outdated: 0 };
+    entry.hasLatest = entry.hasLatest || hasLatest;
     entry.active += row.installs;
-    if (row.isLatest) entry.latest += row.installs;
-    if (row.outdated || !row.isLatest) entry.outdated += row.installs;
+    if (hasLatest && row.isLatest) entry.latest += row.installs;
+    if (hasLatest && row.outdated) entry.outdated += row.installs;
     map.set(row.platform, entry);
   }
   const byPlatform: PlatformAdoptionSummary[] = [...map.entries()]
     .sort((a, b) => comparePlatforms(a[0], b[0]))
     .map(([platform, entry]) => ({
       platform,
+      hasLatest: entry.hasLatest,
       activeInstalls: entry.active,
       latestInstalls: entry.latest,
       outdatedInstalls: entry.outdated,
@@ -151,17 +174,25 @@ export function summarizeAdoption(
   let latestInstalls = 0;
   let outdatedInstalls = 0;
   let totalInstalls = 0;
+  let knownActiveInstalls = 0;
+  let anyLatest = false;
   for (const item of byPlatform) {
     latestInstalls += item.latestInstalls;
     outdatedInstalls += item.outdatedInstalls;
     totalInstalls += item.activeInstalls;
+    if (item.hasLatest) {
+      anyLatest = true;
+      knownActiveInstalls += item.activeInstalls;
+    }
   }
   return {
+    hasLatest: anyLatest,
+    knownActiveInstalls,
     latestInstalls,
     outdatedInstalls,
     totalInstalls,
     rate: totalInstalls > 0 ? latestInstalls / totalInstalls : 0,
-    pendingShare: totalInstalls > 0 ? outdatedInstalls / totalInstalls : 0,
+    pendingShare: knownActiveInstalls > 0 ? outdatedInstalls / knownActiveInstalls : 0,
     byPlatform,
   };
 }
@@ -245,25 +276,92 @@ export function hasRetentionD14(data: AnalyticsResponse): boolean {
 
 export interface AdoptionCheckpoint {
   label: 'D0' | 'D1' | 'D7';
-  index: number;
+  offset: 0 | 1 | 7;
+  /** Index inside `dailyInstalls`, or null when that release-relative day is not in the window. */
+  index: number | null;
   point: AnalyticsAdoption['dailyInstalls'][number] | null;
 }
 
-/** D0 / D1 / D7 checkpoints relative to the release day (index 0). */
-export function adoptionCheckpoints(adoption: AnalyticsAdoption): AdoptionCheckpoint[] {
-  const pick = (index: number) => adoption.dailyInstalls[index] ?? null;
-  return [
-    { label: 'D0', index: 0, point: pick(0) },
-    { label: 'D1', index: 1, point: pick(1) },
-    { label: 'D7', index: 7, point: pick(7) },
-  ];
+const DAY_MS = 86_400_000;
+const UTC8_OFFSET_MS = 8 * 3_600_000;
+
+/** Parse a YYYY-MM-DD (UTC+8) date string into a UTC day number. */
+export function dateStringToDay(date: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(date.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ms = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(ms)) return null;
+  // Reject rolled-over dates such as 2026-02-31.
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return Math.round(ms / DAY_MS);
 }
 
-export function dayOffsetLabel(index: number): string | null {
-  if (index === 0) return 'D0';
-  if (index === 1) return 'D1';
-  if (index === 7) return 'D7';
+/** Release day number from an RFC3339 timestamp, using the UTC+8 day boundary. */
+export function releaseDayNumber(publishedAt: string): number | null {
+  const ms = Date.parse(publishedAt);
+  if (!Number.isFinite(ms)) return null;
+  return Math.floor((ms + UTC8_OFFSET_MS) / DAY_MS);
+}
+
+/**
+ * Day offset of `dailyInstalls[index]` relative to the release day (D0), computed
+ * from `publishedAt` and the point's date. This stays correct when the backend
+ * clamps old releases to the 400-day retention window and the series starts
+ * after the release day (e.g. first point is D50 rather than D0).
+ */
+export function adoptionDayOffset(adoption: AnalyticsAdoption, index: number): number | null {
+  const point = adoption.dailyInstalls[index];
+  if (!point) return null;
+  const day = dateStringToDay(point.date);
+  const releaseDay = releaseDayNumber(adoption.publishedAt);
+  if (day !== null && releaseDay !== null) return day - releaseDay;
+  // Conservative fallback for malformed dates: assume consecutive days from D0.
+  return index;
+}
+
+/** D0 / D1 / D7 checkpoints resolved by date offset (null when outside the window). */
+export function adoptionCheckpoints(adoption: AnalyticsAdoption): AdoptionCheckpoint[] {
+  const targets: Array<{ label: 'D0' | 'D1' | 'D7'; offset: 0 | 1 | 7 }> = [
+    { label: 'D0', offset: 0 },
+    { label: 'D1', offset: 1 },
+    { label: 'D7', offset: 7 },
+  ];
+  return targets.map(({ label, offset }) => {
+    const index = adoption.dailyInstalls.findIndex(
+      (_, idx) => adoptionDayOffset(adoption, idx) === offset,
+    );
+    const resolved = index === -1 ? null : index;
+    return {
+      label,
+      offset,
+      index: resolved,
+      point: resolved === null ? null : (adoption.dailyInstalls[resolved] ?? null),
+    };
+  });
+}
+
+/** Marker label for a release-relative day offset (only D0 / D1 / D7 get markers). */
+export function offsetMarkerLabel(offset: number | null): string | null {
+  if (offset === 0) return 'D0';
+  if (offset === 1) return 'D1';
+  if (offset === 7) return 'D7';
   return null;
+}
+
+/** Table cell label for a release-relative day offset. */
+export function adoptionRelativeDayLabel(offset: number): string {
+  return offset >= 0 ? `D${offset}` : `发布前 ${Math.abs(offset)} 天`;
 }
 
 /** Human label for a check-row version; UA-unparseable rows use "unknown". */

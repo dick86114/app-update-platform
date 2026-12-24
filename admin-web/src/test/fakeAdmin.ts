@@ -290,7 +290,7 @@ export function sampleAnalytics(
     sampleNote:
       '活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数',
     totals: {
-      activeInstalls: { '1d': 42, '7d': 88, '30d': 130 },
+      activeInstalls: { '1d': 42, '7d': 88, '30d': 140 },
       stickinessDauMau: 0.32,
       knownInstalls: 160,
       newInstalls: 12,
@@ -328,7 +328,7 @@ export function sampleAnalytics(
         version: '6.6.0',
         platform: 'mac',
         installs: 60,
-        share: 0.71,
+        share: 0.652,
         isLatest: true,
         outdated: false,
       },
@@ -336,15 +336,24 @@ export function sampleAnalytics(
         version: '6.5.9',
         platform: 'mac',
         installs: 24,
-        share: 0.29,
+        share: 0.261,
         isLatest: false,
         outdated: true,
+      },
+      {
+        // Ahead-of-latest preview build: neither latest nor outdated.
+        version: '6.7.0-preview.1',
+        platform: 'mac',
+        installs: 8,
+        share: 0.087,
+        isLatest: false,
+        outdated: false,
       },
       {
         version: '6.6.0',
         platform: 'android',
         installs: 30,
-        share: 0.65,
+        share: 0.652,
         isLatest: true,
         outdated: false,
       },
@@ -352,9 +361,18 @@ export function sampleAnalytics(
         version: '6.5.8',
         platform: 'android',
         installs: 16,
-        share: 0.35,
+        share: 0.348,
         isLatest: false,
         outdated: true,
+      },
+      {
+        // Platform missing from latestVersions: never marked outdated.
+        version: '1.0.0',
+        platform: 'linux',
+        installs: 2,
+        share: 1,
+        isLatest: false,
+        outdated: false,
       },
     ],
     adoption: [
@@ -397,7 +415,7 @@ export function sampleAnalytics(
         version: '6.5.9',
         platform: 'mac',
         installs: 24,
-        share: 0.29,
+        share: 0.261,
         versionsBehind: 1,
         releasedAt: '2026-12-10T03:00:00Z',
         daysSinceRelease: 14,
@@ -406,10 +424,20 @@ export function sampleAnalytics(
         version: '6.5.8',
         platform: 'android',
         installs: 16,
-        share: 0.35,
+        share: 0.348,
         versionsBehind: 1,
         releasedAt: '2026-12-05T03:00:00Z',
         daysSinceRelease: 19,
+      },
+      {
+        // Manifest cleaned up: releasedAt missing, daysSinceRelease defaults to 0.
+        version: '6.4.0',
+        platform: 'mac',
+        installs: 3,
+        share: 0.033,
+        versionsBehind: 2,
+        releasedAt: '',
+        daysSinceRelease: 0,
       },
     ],
     updateEvents: [
@@ -427,6 +455,7 @@ export function sampleAnalytics(
           newInstalls: 5,
           d1: { eligible: 5, retained: 4, rate: 0.8 },
           d7: { eligible: 5, retained: 3, rate: 0.6 },
+          d14: { eligible: 5, retained: 2, rate: 0.4 },
           d30: { eligible: 0, retained: 0, rate: 0 },
         },
         {
@@ -434,6 +463,7 @@ export function sampleAnalytics(
           newInstalls: 4,
           d1: { eligible: 4, retained: 3, rate: 0.75 },
           d7: { eligible: 4, retained: 2, rate: 0.5 },
+          d14: { eligible: 0, retained: 0, rate: 0 },
           d30: { eligible: 0, retained: 0, rate: 0 },
         },
         {
@@ -441,11 +471,13 @@ export function sampleAnalytics(
           newInstalls: 3,
           d1: { eligible: 3, retained: 2, rate: 0.667 },
           d7: { eligible: 0, retained: 0, rate: 0 },
+          d14: { eligible: 0, retained: 0, rate: 0 },
           d30: { eligible: 0, retained: 0, rate: 0 },
         },
       ],
       d1Rate: 0.75,
       d7Rate: 0.56,
+      d14Rate: 0.4,
       d30Rate: 0,
     },
     downloads: [
@@ -478,9 +510,10 @@ export function sampleAnalytics(
       },
     ],
     checks: [
-      { version: '6.6.0', platform: 'mac', count: 120 },
-      { version: '6.5.9', platform: 'mac', count: 55 },
-      { version: '6.6.0', platform: 'android', count: 35 },
+      { version: '6.6.0', platform: 'mac', count: 100 },
+      { version: '6.5.9', platform: 'mac', count: 50 },
+      { version: '6.6.0', platform: 'android', count: 30 },
+      { version: 'unknown', platform: 'android', count: 30 },
     ],
     telemetry: { installsKnown: 160, lastHeartbeatAt: '2026-12-24T11:40:00Z' },
   };
@@ -533,7 +566,7 @@ export function emptySampleAnalytics(
       updatedDevices: 0,
       firstLaunchNewVersion: 0,
     },
-    retention: { cohorts: [], d1Rate: 0, d7Rate: 0, d30Rate: 0 },
+    retention: { cohorts: [], d1Rate: 0, d7Rate: 0, d14Rate: 0, d30Rate: 0 },
     downloads: [
       {
         version: '6.6.0',
@@ -863,6 +896,13 @@ export class FakeAdminServer {
     if (parts[0] !== 'products' || !parts[1]) {
       return { status: 404, body: { error: 'not_found', message: 'unknown endpoint' } };
     }
+    if (
+      parts.length === 3 &&
+      parts[2] === 'analytics' &&
+      !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(parts[1])
+    ) {
+      return { status: 400, body: { error: 'invalid_product', message: 'invalid product id' } };
+    }
     const product = this.products.get(parts[1]);
     if (!product) {
       return { status: 404, body: { error: 'product_not_found', message: 'unknown product' } };
@@ -895,9 +935,12 @@ export class FakeAdminServer {
       return { status: 200, body: { product: productId, token } };
     }
 
-    if (method === 'GET' && parts.length === 3 && parts[2] === 'analytics') {
+    if (parts.length === 3 && parts[2] === 'analytics') {
+      if (method !== 'GET') {
+        return { status: 405, body: { error: 'method_not_allowed', message: 'method not allowed' } };
+      }
       const daysRaw = query.get('days');
-      const days = daysRaw === null || daysRaw === '' ? 30 : Number(daysRaw);
+      const days = daysRaw === null ? 30 : daysRaw.trim() === '' ? Number.NaN : Number(daysRaw);
       if (!Number.isInteger(days) || days < 1 || days > 365) {
         return { status: 400, body: { error: 'invalid_days', message: 'days must be 1-365' } };
       }
