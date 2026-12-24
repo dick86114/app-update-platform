@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dick86114/app-update-platform/server/internal/admin"
 	"github.com/dick86114/app-update-platform/server/internal/auth"
 	"github.com/dick86114/app-update-platform/server/internal/manifest"
 )
@@ -27,8 +28,11 @@ import (
 // /p/ from the data directory (development/testing only; OpenResty serves
 // these paths in production).
 type Handler struct {
-	svc *Service
-	log *slog.Logger
+	svc       *Service
+	log       *slog.Logger
+	adminAuth *admin.Authenticator
+	sessions  *admin.SessionStore
+	limiter   *admin.LoginLimiter
 }
 
 // NewHandler returns a Handler for svc.
@@ -36,7 +40,18 @@ func NewHandler(svc *Service, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Handler{svc: svc, log: logger}
+	authn, err := admin.NewAuthenticator(svc.cfg.AdminTokenSHA256)
+	if err != nil {
+		logger.Error("invalid admin token hash; admin API disabled", "error", err)
+		authn, _ = admin.NewAuthenticator("")
+	}
+	return &Handler{
+		svc:       svc,
+		log:       logger,
+		adminAuth: authn,
+		sessions:  admin.NewSessionStore(),
+		limiter:   admin.NewLoginLimiter(),
+	}
 }
 
 type statusRecorder struct {
@@ -79,8 +94,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 	}()
 
-	switch r.URL.Path {
-	case "/api/v1/health":
+	switch {
+	case r.URL.Path == "/api/v1/health":
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			h.writeAPIError(rec, r, apiErr(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
@@ -88,7 +103,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(rec, http.StatusOK, map[string]string{"status": "ok"})
 
-	case "/api/v1/publish":
+	case r.URL.Path == "/api/v1/publish":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			h.writeAPIError(rec, r, apiErr(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
@@ -96,13 +111,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.handlePublish(rec, r)
 
-	case "/api/v1/rollback":
+	case r.URL.Path == "/api/v1/rollback":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			h.writeAPIError(rec, r, apiErr(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
 			return
 		}
 		h.handleRollback(rec, r)
+
+	case r.URL.Path == "/api/v1/admin/login":
+		h.handleAdminLogin(rec, r)
+
+	case r.URL.Path == "/api/v1/admin/logout":
+		h.handleAdminLogout(rec, r)
+
+	case r.URL.Path == "/api/v1/admin/session":
+		h.handleAdminSession(rec, r)
+
+	case r.URL.Path == "/api/v1/admin/products":
+		h.handleAdminProducts(rec, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/v1/admin/products/"):
+		h.handleAdminProduct(rec, r)
+
+	case r.URL.Path == "/api/v1/admin" || strings.HasPrefix(r.URL.Path, "/api/v1/admin/"):
+		if h.requireAdminConfigured(rec, r) {
+			h.writeAPIError(rec, r, apiErr(http.StatusNotFound, "not_found", "unknown endpoint"))
+		}
+
+	case r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/"):
+		h.serveAdmin(rec, r)
 
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -303,8 +341,19 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		h.serveFile(w, r, filepath.Join(h.svc.cfg.DataDir, "files"), strings.TrimPrefix(r.URL.Path, "/files/"))
 	case strings.HasPrefix(r.URL.Path, "/p/"):
-		w.Header().Set("Cache-Control", "no-cache")
 		rel := strings.TrimPrefix(r.URL.Path, "/p/")
+		if ext, ok := iconAssetExt(rel); ok {
+			// Uploaded product icons are content-addressed; cache them
+			// immutably and serve with an explicit image content type.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if ext == "png" {
+				w.Header().Set("Content-Type", "image/png")
+			} else {
+				w.Header().Set("Content-Type", "image/jpeg")
+			}
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		if rel != "" && !strings.HasSuffix(rel, "/") && !strings.Contains(path.Base(rel), ".") {
 			http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
 			return
@@ -369,4 +418,42 @@ func (h *Handler) writeAPIError(w http.ResponseWriter, r *http.Request, err erro
 	// (requests never log Authorization headers or bodies).
 	h.log.Error("internal error", "method", r.Method, "path", r.URL.Path, "error", err)
 	writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal_error", Message: "internal server error"})
+}
+
+// iconAssetExt reports whether rel (relative to /p/) is a content-addressed
+// product icon path (<product>/assets/icon-<sha12>.(png|jpg)) and returns its
+// extension ("png" or "jpg").
+func iconAssetExt(rel string) (string, bool) {
+	elems := strings.Split(rel, "/")
+	if len(elems) != 3 || elems[1] != "assets" {
+		return "", false
+	}
+	product := elems[0]
+	if !manifest.ValidProduct(product) {
+		return "", false
+	}
+	name := elems[2]
+	if !strings.HasPrefix(name, "icon-") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(name, "icon-")
+	var sha12, ext string
+	switch {
+	case strings.HasSuffix(rest, ".png"):
+		sha12, ext = strings.TrimSuffix(rest, ".png"), "png"
+	case strings.HasSuffix(rest, ".jpg"):
+		sha12, ext = strings.TrimSuffix(rest, ".jpg"), "jpg"
+	default:
+		return "", false
+	}
+	if len(sha12) != 12 {
+		return "", false
+	}
+	for i := 0; i < len(sha12); i++ {
+		c := sha12[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
+		}
+	}
+	return ext, true
 }

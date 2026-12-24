@@ -1,13 +1,16 @@
 # app-update-platform
 
 General-purpose app update distribution platform: a small Go publish service
-(static JSON pointers + installer files), OpenResty configuration templates,
-a systemd unit, a Docker Compose deployment, a reusable composite GitHub
-Action and a publish script.
+(static JSON pointers + installer files), a web management console
+(`/admin`, built from `admin-web/`), a public download landing page (editorial
+「方向 B」 design), OpenResty configuration templates, a systemd unit, a
+Docker Compose deployment, a reusable composite GitHub Action and a publish
+script.
 
-The read path (update checks, downloads, landing pages) is served by OpenResty
-as static files; the Go service only handles authenticated writes and health
-checks on `127.0.0.1:8081`.
+The read path (update checks, downloads, landing pages, uploaded icons) is
+served by OpenResty as static files; the Go service handles authenticated
+writes, the management API/console (`/admin`) and health checks on
+`127.0.0.1:8081`.
 
 ## Repository layout
 
@@ -17,9 +20,12 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/config/          env configuration, token SHA-256 map, limits
   internal/manifest/        schemaVersion 1 schema, validation, URL paths, semver
   internal/auth/            constant-time bearer token auth, product binding
+  internal/admin/           admin token hash verification, in-memory sessions, login rate limiting
+  internal/profile/         product profile storage/validation (<data>/profiles/<product>.json)
   internal/atomicfile/      temp + fsync + rename atomic file writes
-  internal/publish/         publish/rollback service, multipart streaming, HTTP API
-  internal/landing/         static landing page renderer + embedded QR PNG
+  internal/publish/         publish/rollback service, admin API (profile/icon/releases/publish/rollback), static serving, HTTP API
+  internal/landing/         static landing page renderer (direction B) + embedded QR PNG
+admin-web/                  management console SPA (React + TypeScript + Vite, base /admin/)
 Dockerfile                  multi-stage image (Go 1.22 static binary → Alpine, UID 10001)
 .dockerignore               build context whitelist (server/ only)
 deploy/
@@ -55,6 +61,9 @@ export DIST_BASE_URL="http://127.0.0.1:8081"
 export DIST_TOKENS="mytoken=$(printf '%s' 'dev-token-mytoken' | sha256sum | awk '{print $1}')"
 export DIST_PRODUCT_NAMES="mytoken=MyToken"
 export DIST_SERVE_STATIC=true
+# Optional management console + API (/admin, /api/v1/admin/*):
+export DIST_ADMIN_TOKEN_SHA256="$(printf '%s' 'dev-admin-password' | sha256sum | awk '{print $1}')"
+export DIST_ADMIN_STATIC_DIR="$PWD/../admin-web/dist"   # built admin SPA
 go run ./cmd/dist-publisher
 ```
 
@@ -70,6 +79,21 @@ curl -s http://127.0.0.1:8081/p/mytoken/
 ```
 
 On macOS use `shasum -a 256` instead of `sha256sum`.
+
+The management API uses a separate admin password whose SHA-256 hash is
+`DIST_ADMIN_TOKEN_SHA256` (optional; when unset admin endpoints return
+`503 admin_not_configured` and `/admin` shows an installation hint page).
+Sign in with the plaintext password and a cookie jar:
+
+```bash
+curl -fsS -c /tmp/admin.jar -H 'Content-Type: application/json' \
+  -d '{"token":"dev-admin-password"}' http://127.0.0.1:8081/api/v1/admin/login
+curl -fsS -b /tmp/admin.jar http://127.0.0.1:8081/api/v1/admin/products/mytoken/releases
+```
+
+See [`docs/protocol.md`](docs/protocol.md#5-management-api-apiv1admin) for the
+full admin API (profile/icon editing, release patch/rename, manual publish,
+rollback) and [`docs/runbook.md`](docs/runbook.md) for curl examples.
 
 ## Docker Compose (alternative deployment)
 
@@ -153,8 +177,9 @@ environment/curl config only and is never logged.
 
 ## Documentation
 
-- [`docs/protocol.md`](docs/protocol.md) — URL contract, manifest schema,
-  publish/rollback API, error codes, landing page rules, security model.
+- [`docs/protocol.md`](docs/protocol.md) — URL contract, manifest schema
+  (including optional `assets[].displayName`), publish/rollback API, management
+  API, error codes, landing page rules, security model.
 - [`docs/runbook.md`](docs/runbook.md) — day-to-day operations quick reference.
 - [`deploy/README.md`](deploy/README.md) — ECS deployment, OpenResty/systemd
   setup, Docker Compose deployment (section 4.1), backup and rollback runbook.
@@ -164,8 +189,13 @@ environment/curl config only and is never logged.
 - This repository contains **no real tokens, keys, passwords, domains or
   certificates** — only placeholders such as `download.example.com` and
   `0000…0000` hashes.
-- The server stores only SHA-256 hashes of per-product publish tokens and
-  compares them in constant time; cross-product use is rejected with `403`.
+- The server stores only SHA-256 hashes of per-product publish tokens and the
+  admin password (`DIST_ADMIN_TOKEN_SHA256`) and compares them in constant
+  time; cross-product use is rejected with `403`. Admin sessions are
+  `HttpOnly; SameSite=Strict` cookies (plus `Secure` over HTTPS) kept in
+  memory; login failures are rate-limited per IP. Profile/icon edits and
+  release renames are validated and written atomically under the per-product
+  lock; old download URLs stay valid after a rename.
 - All path segments are strictly validated (`^[a-z0-9][a-z0-9_-]{0,31}$`,
   semver, filename regex) and joined under the data root with traversal checks.
 - Uploads are streamed to temp files with size limits; failures clean up;

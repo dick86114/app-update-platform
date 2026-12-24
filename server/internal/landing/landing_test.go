@@ -12,6 +12,8 @@ import (
 	"github.com/dick86114/app-update-platform/server/internal/manifest"
 )
 
+const testIconURL = "/p/mytoken/assets/icon-0123456789ab.png"
+
 func samplePage() Page {
 	return Page{
 		Product:     "mytoken",
@@ -48,12 +50,17 @@ func samplePage() Page {
 	}
 }
 
-func TestRenderMacAndAndroid(t *testing.T) {
-	out, err := Render(samplePage())
+func renderString(t *testing.T, page Page) string {
+	t.Helper()
+	out, err := Render(page)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	html := string(out)
+	return string(out)
+}
+
+func TestRenderMacAndAndroid(t *testing.T) {
+	html := renderString(t, samplePage())
 
 	// Structure and required content.
 	for _, want := range []string{
@@ -64,11 +71,16 @@ func TestRenderMacAndAndroid(t *testing.T) {
 		">M</div>",
 		"MyToken",
 		"官方安装包下载",
-		"正式版 v6.5.8",
+		"正式版 · macOS v6.5.8 · Android v6.5.8",
+		"macOS v6.5.8 · Android v6.5.8",
 		"v6.5.8",
 		"正式版",
 		"macOS",
 		"Android",
+		"最新正式版",
+		"v6.5.8",
+		"选择平台",
+		"校验与历史",
 		"Apple Silicon (arm64)",
 		"Intel (x86_64)",
 		"MyToken-6.5.8-arm64.dmg",
@@ -93,9 +105,36 @@ func TestRenderMacAndAndroid(t *testing.T) {
 		"9.0 MB",
 		"MyToken · macOS / Android",
 		"页面生成于",
+		"versionCode 60508",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("landing HTML missing %q", want)
+		}
+	}
+
+	// Direction B editorial structure: sticky nav, hero stage/brand summary,
+	// platform cards, editorial notes and accordion sections.
+	for _, want := range []string{
+		`<header class="nav">`,
+		`class="nav-links"`,
+		`hero-grid`,
+		`class="stage"`,
+		`class="summary"`,
+		`class="platform-grid"`,
+		`class="platform-card mac"`,
+		`class="platform-card android"`,
+		`id="macos"`,
+		`id="android"`,
+		`notes-grid`,
+		`id="notes"`,
+		`<details class="acc checksum" open>`,
+		`<details class="acc history" id="history">`,
+		`href="#download"`,
+		`href="#checksum"`,
+		`href="#history"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("landing HTML missing direction-B structure %q", want)
 		}
 	}
 
@@ -118,43 +157,50 @@ func TestRenderMacAndAndroid(t *testing.T) {
 
 	// Details sections for SHA-256 checksums and history with accessible summaries.
 	for _, want := range []string{
-		`<details class="disclosure checksum">`,
-		`<details class="disclosure history">`,
 		"<summary>",
 		"SHA-256 校验值",
 		"user-select: all",
 		"summary:focus-visible",
+		":focus-visible",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("landing HTML missing details/accessibility fragment %q", want)
 		}
 	}
 
-	// Unified design tokens and light/dark theming.
+	// Direction B design tokens, light/dark theming, responsive and
+	// reduced-motion rules.
 	for _, want := range []string{
 		":root {",
 		"@media (prefers-color-scheme: dark)",
 		"--bg:",
-		"--card:",
-		"--panel:",
-		"--text:",
+		"--bg-alt:",
+		"--surface:",
+		"--ink:",
 		"--muted:",
-		"--border:",
+		"--hair:",
 		"--accent:",
-		"--radius-lg:",
-		"--shadow-card:",
-		"var(--card)",
-		"linear-gradient(135deg, var(--brand-from), var(--brand-to))",
+		"--btn-bg:",
+		"--card-mac:",
+		"--card-android:",
+		"var(--surface)",
 		"radial-gradient(",
+		"linear-gradient(160deg",
+		"position: sticky",
+		"@media (max-width: 980px)",
+		"@media (max-width: 760px)",
+		"@media (prefers-reduced-motion: reduce)",
+		"@media (prefers-contrast: more)",
+		"scroll-behavior",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("landing HTML missing design token %q", want)
 		}
 	}
 
-	// No JavaScript or external resources.
+	// No JavaScript, external resources or fabricated demo data.
 	lower := strings.ToLower(html)
-	for _, forbidden := range []string{"<script", "<link", "cdn.", "googleapis", "jsdelivr", "unpkg", "http://", "javascript:", "onclick=", "@import"} {
+	for _, forbidden := range []string{"<script", "<link", "cdn.", "googleapis", "jsdelivr", "unpkg", "http://", "javascript:", "onclick=", "@import", "routin", "演示数据"} {
 		if strings.Contains(lower, forbidden) {
 			t.Errorf("landing HTML contains forbidden fragment %q", forbidden)
 		}
@@ -189,15 +235,145 @@ func TestRenderMacAndAndroid(t *testing.T) {
 	}
 }
 
+func TestRenderProfileFieldsAndIcon(t *testing.T) {
+	page := samplePage()
+	page.Tagline = "把多个大模型服务收进菜单栏 & <b>菜单</b>"
+	page.WebsiteURL = "https://example.com/product"
+	page.ReleasesURL = "https://example.com/releases"
+	page.IconURL = testIconURL
+	html := renderString(t, page)
+
+	for _, want := range []string{
+		"把多个大模型服务收进菜单栏 &amp; &lt;b&gt;菜单&lt;/b&gt;",
+		`href="https://example.com/product"`,
+		`href="https://example.com/releases"`,
+		`<img src="/p/mytoken/assets/icon-0123456789ab.png"`,
+		"访问官网",
+		"查看发布页",
+		"查看完整发布说明",
+		`class="hero-lead">把多个大模型服务收进菜单栏`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("landing HTML missing profile fragment %q", want)
+		}
+	}
+	if strings.Contains(html, `class="monogram"`) {
+		t.Error("page with a valid icon should not render the monogram fallback")
+	}
+	if strings.Contains(html, "<b>菜单</b>") {
+		t.Error("tagline was not HTML-escaped")
+	}
+}
+
+func TestRenderUnsafeProfileFieldsDropped(t *testing.T) {
+	page := samplePage()
+	page.Tagline = ""
+	page.WebsiteURL = "javascript:alert(1)"
+	page.ReleasesURL = "https://user:pass@example.com/x"
+	page.IconURL = "https://evil.example/icon.png"
+	html := renderString(t, page)
+
+	for _, forbidden := range []string{"javascript:alert", "user:pass", "evil.example", "icon.png"} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("unsafe profile value leaked into HTML: %q", forbidden)
+		}
+	}
+	if !strings.Contains(html, `class="monogram"`) {
+		t.Error("expected monogram fallback when iconURL is invalid")
+	}
+	if strings.Contains(html, `/p/mytoken/assets/`) {
+		t.Error("invalid icon URL should not be rendered")
+	}
+	if !strings.Contains(html, "官方安装包下载") {
+		t.Error("expected fallback hero copy when tagline is empty")
+	}
+	// An icon URL belonging to another product is also rejected.
+	page.IconURL = "/p/other/assets/icon-0123456789ab.png"
+	html = renderString(t, page)
+	if strings.Contains(html, "/p/other/assets/") {
+		t.Error("cross-product icon URL should be rejected")
+	}
+	page.IconURL = "/p/mytoken/assets/icon-0123456789ab.svg"
+	html = renderString(t, page)
+	if strings.Contains(html, "icon-0123456789ab.svg") {
+		t.Error("non png/jpg icon URL should be rejected")
+	}
+}
+
+func TestRenderDisplayNamePriority(t *testing.T) {
+	page := samplePage()
+	page.Platforms = page.Platforms[:1]
+	page.Platforms[0].Assets[0].DisplayName = "macOS · 自定义安装包"
+	page.Platforms[0].Assets[1].DisplayName = "macOS · Intel 安装包"
+	html := renderString(t, page)
+
+	for _, want := range []string{
+		"macOS · 自定义安装包",
+		"下载 macOS · 自定义安装包",
+		"macOS · Intel 安装包",
+		"下载 macOS · Intel 安装包",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("displayName not rendered: missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"下载 macOS · Apple Silicon (arm64)",
+		"下载 macOS · Intel (x86_64)",
+	} {
+		if strings.Contains(html, unwanted) {
+			t.Errorf("default button label %q should be overridden by displayName", unwanted)
+		}
+	}
+
+	// Android displayName replaces the default "下载 Android APK" label.
+	page = samplePage()
+	page.Platforms = page.Platforms[1:]
+	page.Platforms[0].Assets[0].DisplayName = "Android 通用安装包"
+	html = renderString(t, page)
+	if !strings.Contains(html, "<span>下载 Android 通用安装包</span>") {
+		t.Error("Android displayName not used as button label")
+	}
+	if strings.Contains(html, "<span>下载 Android APK</span>") {
+		t.Error("default Android button label should be overridden by displayName")
+	}
+}
+
+func TestRenderHeroShowsPerPlatformVersions(t *testing.T) {
+	page := samplePage()
+	page.Platforms[0].Version = "6.5.9"
+	page.Platforms[1].Version = "6.5.8"
+	html := renderString(t, page)
+	for _, want := range []string{
+		"正式版 · macOS v6.5.9 · Android v6.5.8",
+		"macOS v6.5.9 · Android v6.5.8",
+		"最新发布",
+		`<span class="pc-ver">v6.5.9</span>`,
+		`<span class="pc-ver">v6.5.8</span>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("hero/card version missing %q", want)
+		}
+	}
+
+	// Single platform keeps the compact "正式版 vX" chip.
+	page = samplePage()
+	page.Platforms = page.Platforms[:1]
+	page.Platforms[0].Version = "6.5.9"
+	html = renderString(t, page)
+	if !strings.Contains(html, "正式版 v6.5.9") {
+		t.Error("single-platform hero chip missing 正式版 v6.5.9")
+	}
+	if strings.Contains(html, "Android v") {
+		t.Error("mac-only page should not mention an Android version")
+	}
+}
+
 func TestRenderOnlyExistingArch(t *testing.T) {
 	page := samplePage()
 	page.Platforms[0].Assets = page.Platforms[0].Assets[:1] // arm64 only
 	page.Platforms = page.Platforms[:1]
-	out, err := Render(page)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	html := string(out)
+	html := renderString(t, page)
 	if !strings.Contains(html, "Apple Silicon (arm64)") {
 		t.Error("missing arm64 button")
 	}
@@ -215,11 +391,7 @@ func TestRenderOnlyExistingArch(t *testing.T) {
 func TestRenderAndroidOnlyAndMissingReleaseLink(t *testing.T) {
 	page := samplePage()
 	page.Platforms = page.Platforms[1:]
-	out, err := Render(page)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	html := string(out)
+	html := renderString(t, page)
 	for _, want := range []string{"Android", "下载 Android APK", "手机扫码下载 APK", "data:image/png;base64,"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("android-only page missing %q", want)
@@ -283,6 +455,8 @@ func TestRenderEmptyAndEscapingDisplayName(t *testing.T) {
 		`class="hero-chips"`,
 		"正式版 v",
 		"查看发布说明",
+		`id="download"`,
+		`id="checksum"`,
 	} {
 		if strings.Contains(html, unwanted) {
 			t.Errorf("empty state should not contain %q", unwanted)
@@ -290,6 +464,46 @@ func TestRenderEmptyAndEscapingDisplayName(t *testing.T) {
 	}
 	if !strings.Contains(html, `aria-hidden="true">&lt;</div>`) {
 		t.Errorf("monogram should use the escaped first character: %s", html)
+	}
+}
+
+func TestRenderEmptyWithProfileIconAndTagline(t *testing.T) {
+	page := Page{
+		Product:     "mytoken",
+		ProductName: "MyToken",
+		Tagline:     "把多个大模型服务的用量收进菜单栏。",
+		IconURL:     testIconURL,
+		WebsiteURL:  "https://example.com/product",
+		GeneratedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC),
+	}
+	html := renderString(t, page)
+	for _, want := range []string{
+		"MyToken",
+		"把多个大模型服务的用量收进菜单栏。",
+		`<img src="/p/mytoken/assets/icon-0123456789ab.png"`,
+		"暂无正式版本",
+		`href="https://example.com/product"`,
+		"访问官网",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("empty state with profile missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"下载 macOS",
+		"下载 Android APK",
+		"SHA-256 校验值",
+		"历史版本",
+		"data:image/png;base64,",
+		"正式版 v",
+		"查看发布说明",
+	} {
+		if strings.Contains(html, unwanted) {
+			t.Errorf("empty state with profile should not contain %q", unwanted)
+		}
+	}
+	if strings.Contains(html, `class="monogram"`) {
+		t.Error("empty state with a valid icon should not render the monogram")
 	}
 }
 
@@ -373,11 +587,7 @@ func TestRenderReleasePageURLSafety(t *testing.T) {
 			page := samplePage()
 			page.Platforms = page.Platforms[:1]
 			page.Platforms[0].ReleasePageURL = tc.url
-			out, err := Render(page)
-			if err != nil {
-				t.Fatalf("Render: %v", err)
-			}
-			html := string(out)
+			html := renderString(t, page)
 			if strings.Contains(html, "<script>") {
 				t.Error("unescaped script tag in HTML")
 			}

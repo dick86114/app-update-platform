@@ -42,21 +42,30 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ServeStatic {
 		t.Error("ServeStatic should default to false")
 	}
+	if cfg.AdminTokenSHA256 != "" {
+		t.Errorf("AdminTokenSHA256 should default to empty, got %q", cfg.AdminTokenSHA256)
+	}
+	if cfg.AdminStaticDir != DefaultAdminStaticDir {
+		t.Errorf("AdminStaticDir = %q, want %q", cfg.AdminStaticDir, DefaultAdminStaticDir)
+	}
 }
 
 func TestLoadFull(t *testing.T) {
 	hashA := strings.Repeat("a", 64)
 	hashB := strings.ToUpper(strings.Repeat("b", 64))
+	adminHash := strings.ToUpper(strings.Repeat("c", 64))
 	cfg, err := Load(envMap(map[string]string{
-		"DIST_LISTEN_ADDR":    "127.0.0.1:18081",
-		"DIST_DATA_DIR":       "/tmp/dist",
-		"DIST_BASE_URL":       "https://download.example.com/",
-		"DIST_TOKENS":         " mytoken=" + hashA + " , otherapp=" + hashB + " ",
-		"DIST_PRODUCT_NAMES":  "mytoken=MyToken, otherapp=Other App",
-		"DIST_MAX_BODY_BYTES": "2048",
-		"DIST_MAX_FILE_BYTES": "1024",
-		"DIST_UPLOAD_TIMEOUT": "30s",
-		"DIST_SERVE_STATIC":   "true",
+		"DIST_LISTEN_ADDR":        "127.0.0.1:18081",
+		"DIST_DATA_DIR":           "/tmp/dist",
+		"DIST_BASE_URL":           "https://download.example.com/",
+		"DIST_TOKENS":             " mytoken=" + hashA + " , otherapp=" + hashB + " ",
+		"DIST_PRODUCT_NAMES":      "mytoken=MyToken, otherapp=Other App",
+		"DIST_ADMIN_TOKEN_SHA256": " " + adminHash + " ",
+		"DIST_ADMIN_STATIC_DIR":   "/opt/dist-admin",
+		"DIST_MAX_BODY_BYTES":     "2048",
+		"DIST_MAX_FILE_BYTES":     "1024",
+		"DIST_UPLOAD_TIMEOUT":     "30s",
+		"DIST_SERVE_STATIC":       "true",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -72,6 +81,12 @@ func TestLoadFull(t *testing.T) {
 	}
 	if cfg.ProductNames["mytoken"] != "MyToken" || cfg.ProductNames["otherapp"] != "Other App" {
 		t.Errorf("names = %v", cfg.ProductNames)
+	}
+	if cfg.AdminTokenSHA256 != strings.ToLower(adminHash) {
+		t.Errorf("AdminTokenSHA256 = %q, want lowercased hash", cfg.AdminTokenSHA256)
+	}
+	if cfg.AdminStaticDir != "/opt/dist-admin" {
+		t.Errorf("AdminStaticDir = %q", cfg.AdminStaticDir)
 	}
 	if cfg.MaxBodyBytes != 2048 || cfg.MaxFileBytes != 1024 || cfg.UploadTimeout != 30*time.Second || !cfg.ServeStatic {
 		t.Errorf("overrides not applied: %+v", cfg)
@@ -95,6 +110,8 @@ func TestLoadErrors(t *testing.T) {
 		"bad timeout":          {"DIST_TOKENS": "mytoken=" + hash, "DIST_UPLOAD_TIMEOUT": "soon"},
 		"file > body":          {"DIST_TOKENS": "mytoken=" + hash, "DIST_MAX_BODY_BYTES": "100", "DIST_MAX_FILE_BYTES": "200"},
 		"bad serve static":     {"DIST_TOKENS": "mytoken=" + hash, "DIST_SERVE_STATIC": "maybe"},
+		"bad admin token hash": {"DIST_TOKENS": "mytoken=" + hash, "DIST_ADMIN_TOKEN_SHA256": "abc"},
+		"bad admin hex":        {"DIST_TOKENS": "mytoken=" + hash, "DIST_ADMIN_TOKEN_SHA256": strings.Repeat("z", 64)},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -115,5 +132,17 @@ func TestErrorDoesNotEchoTokenLikeValue(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("error leaked token-like value: %v", err)
+	}
+
+	adminSecret := "admin-secret-value-that-must-not-leak"
+	_, err = Load(envMap(map[string]string{
+		"DIST_TOKENS":             "mytoken=" + strings.Repeat("a", 64),
+		"DIST_ADMIN_TOKEN_SHA256": adminSecret,
+	}))
+	if err == nil {
+		t.Fatal("expected error for invalid admin hash")
+	}
+	if strings.Contains(err.Error(), adminSecret) {
+		t.Fatalf("error leaked admin token-like value: %v", err)
 	}
 }

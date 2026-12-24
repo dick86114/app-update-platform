@@ -33,11 +33,12 @@ at the same time.
 Internet ──HTTPS──▶ OpenResty (443, server_name download.<main-domain>)
                      ├─ /manifests/  → static /srv/app-dist/manifests/   (no-cache, GET/HEAD)
                      ├─ /files/      → static /srv/app-dist/files/       (immutable, GET/HEAD)
-                     ├─ /p/          → static /srv/app-dist/public/p/    (landing pages)
-                     ├─ /api/        → proxy_pass http://127.0.0.1:8081  (POST only, streamed)
+                     ├─ /p/          → static /srv/app-dist/public/p/    (landing pages + /assets/icon-*)
+                     ├─ /api/        → proxy_pass http://127.0.0.1:8081  (publish/rollback + /api/v1/admin/*, streamed)
+                     ├─ /admin       → proxy_pass http://127.0.0.1:8081  (management SPA, DIST_ADMIN_STATIC_DIR)
                      └─ /            → 302 /p/<first-product>/
                                     dist-publisher (127.0.0.1:8081, user appdist)
-                                      └─ writes /srv/app-dist/{files,manifests,public,tmp}
+                                      └─ writes /srv/app-dist/{files,manifests,profiles,public,tmp}
 ```
 
 The Go service is only reachable on loopback. Only 80/443 are exposed in the
@@ -113,7 +114,7 @@ sudo useradd --system --home-dir /srv/app-dist --shell /usr/sbin/nologin appdist
 
 # Data root: world-readable static output, writable only by appdist
 sudo install -d -m 755 -o appdist -g appdist /srv/app-dist
-sudo install -d -m 755 -o appdist -g appdist /srv/app-dist/files /srv/app-dist/manifests /srv/app-dist/public /srv/app-dist/public/p
+sudo install -d -m 755 -o appdist -g appdist /srv/app-dist/files /srv/app-dist/manifests /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
 sudo install -d -m 700 -o appdist -g appdist /srv/app-dist/tmp
 
 # Config directory and env file (root-owned, mode 600; systemd reads it as root)
@@ -134,7 +135,13 @@ Edit `/etc/app-dist/dist-publisher.env`:
 
 - `DIST_BASE_URL=https://download.<main-domain>`
 - `DIST_TOKENS=mytoken=<sha256-of-token>` (one entry per product, comma separated)
-- `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional display name)
+- `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional initial display name)
+- `DIST_ADMIN_TOKEN_SHA256=<sha256-of-admin-password>` (optional; enables
+  `/admin` and `/api/v1/admin/*`; generate with
+  `printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'`; leave
+  unset to keep the management API disabled)
+- `DIST_ADMIN_STATIC_DIR` (optional, default `/usr/local/share/dist-admin`;
+  directory with the built admin SPA `index.html` + `assets/`)
 - Leave `DIST_SERVE_STATIC` unset/false in production.
 
 Install the binary and systemd unit:
@@ -182,7 +189,7 @@ bind-mounts host `/srv/app-dist` there by default; override the host path with
 # explicit and is required if you want OpenResty to read them right away.
 sudo install -d -m 755 -o 10001 -g 10001 \
   /srv/app-dist /srv/app-dist/files /srv/app-dist/manifests \
-  /srv/app-dist/public /srv/app-dist/public/p
+  /srv/app-dist/profiles /srv/app-dist/public /srv/app-dist/public/p
 sudo install -d -m 700 -o 10001 -g 10001 /srv/app-dist/tmp
 # Equivalent, if the directory already exists (e.g. migrating from systemd):
 #   sudo chown -R 10001:10001 /srv/app-dist
@@ -195,7 +202,10 @@ Edit `deploy/dist-publisher.env`:
 
 - `DIST_BASE_URL=https://download.<main-domain>`
 - `DIST_TOKENS=mytoken=<sha256-of-token>` (one entry per product)
-- `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional display name)
+- `DIST_PRODUCT_NAMES=mytoken=MyToken` (optional initial display name)
+- `DIST_ADMIN_TOKEN_SHA256=<sha256-of-admin-password>` (optional; enables the
+  management console and `/api/v1/admin/*`; see section 4.1.7)
+- `DIST_ADMIN_STATIC_DIR` (optional, default `/usr/local/share/dist-admin`)
 - Keep `DIST_LISTEN_ADDR=127.0.0.1:8081` and `DIST_DATA_DIR=/srv/app-dist`
   unchanged. Compose's `environment:` overrides `DIST_LISTEN_ADDR` to
   `0.0.0.0:8081` inside the container and pins `DIST_DATA_DIR=/srv/app-dist`
@@ -283,8 +293,9 @@ as described in section 5:
 - OpenResty serves `/manifests/`, `/files/` and `/p/` directly from
   `/srv/app-dist/...` on the host — it must be able to read the directory
   (directories 0755, files 0644; dist-publisher sets these modes itself);
-- OpenResty proxies `/api/` (and `/api/v1/health`) to `http://127.0.0.1:8081`,
-  where compose publishes the container port on host loopback;
+- OpenResty proxies `/api/` (including `/api/v1/health` and
+  `/api/v1/admin/*`) and `/admin` to `http://127.0.0.1:8081`, where compose
+  publishes the container port on host loopback;
 - if OpenResty itself runs in a container, mount the same host directory into
   it read-only at the same path
   (`-v /srv/app-dist:/srv/app-dist:ro`), and see the networking note below for
@@ -320,7 +331,7 @@ itself:
 - `/api/v1/health` is unaffected.
 
 OpenResty then reverse-proxies the whole `download.<main-domain>` host to the
-container, keeping `/api/` POST-only and read paths GET/HEAD-only:
+container, letting Go validate `/api/` methods per endpoint and keeping read paths GET/HEAD-only:
 
 ```nginx
 server {
@@ -343,15 +354,24 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
-    # Publish/rollback: POST only (defense in depth; the Go handler also
-    # rejects other methods), streamed uploads, aligned timeouts.
+    # Publish/rollback + management API: Go validates methods per endpoint
+    # (GET/HEAD/POST/PUT/PATCH/DELETE); uploads are streamed, aligned timeouts.
     location /api/ {
-        limit_except POST { deny all; }
         client_body_timeout 600s;
         proxy_request_buffering off;
         proxy_buffering off;
         proxy_read_timeout 300s;
         proxy_send_timeout 600s;
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:8081;             # see networking note
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # Management SPA served by dist-publisher from DIST_ADMIN_STATIC_DIR.
+    location /admin {
         proxy_http_version 1.1;
         proxy_pass http://127.0.0.1:8081;             # see networking note
         proxy_set_header Host $host;
@@ -437,7 +457,7 @@ Backups back up the same host paths as section 7:
 ```bash
 STAMP="$(date +%Y%m%d-%H%M%S)"
 sudo install -d -m 700 /var/backups/app-dist
-sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests public
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles public
 sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C deploy dist-publisher.env
 # Optional off-box copy of the large artifacts:
 # rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/
@@ -485,6 +505,51 @@ docker compose -f deploy/docker-compose.yml up -d --no-build
 
   `/srv/app-dist` and `deploy/dist-publisher.env` remain for inspection or a
   later re-enable; remove the OpenResty config per section 8 if it was added.
+
+### 4.1.7 Management console (`/admin`) and admin API
+
+The management console is an optional, separately built SPA served by
+dist-publisher from `DIST_ADMIN_STATIC_DIR` (default
+`/usr/local/share/dist-admin`; the integration image 0.2.0+ copies the
+built `admin-web/dist` there). Enable the API by adding the admin password
+hash to the env file (never the plaintext):
+
+```bash
+printf '%s' 'your-admin-password' | sha256sum | awk '{print $1}'   # macOS: shasum -a 256
+```
+
+```ini
+DIST_ADMIN_TOKEN_SHA256=<64 lowercase hex>
+# optional: DIST_ADMIN_STATIC_DIR=/usr/local/share/dist-admin
+```
+
+Restart / recreate the container so the env change takes effect
+(`docker compose -f deploy/docker-compose.yml up -d --force-recreate`). For
+a systemd binary install, place the built `admin-web/dist` files in
+`/usr/local/share/dist-admin` (readable by `appdist`) or point
+`DIST_ADMIN_STATIC_DIR` elsewhere, and make sure the OpenResty template's
+`/admin` and `/api/` locations are present (`deploy/openresty/app-dist.conf`).
+
+- Without `DIST_ADMIN_TOKEN_SHA256`, `/api/v1/admin/*` returns
+  `503 admin_not_configured` and `/admin` shows a friendly installation hint
+  page; publishing, rollback and static reads are unaffected.
+- Without built static files, `/admin` returns a friendly
+  `503 管理后台尚未安装` hint page (no filesystem paths are exposed).
+- Sessions are held in memory (12 h TTL); restarting the service logs everyone
+  out. Login failures are rate-limited per IP (10 / 5 min → `429`); the client
+  IP uses `X-Real-IP` set by OpenResty.
+- OpenResty proxies `/admin` and allows all methods under `/api/`; Go
+  validates methods per endpoint. Uploaded icons are served from
+  `/p/<product>/assets/icon-<sha12>.<png|jpg>` with immutable caching.
+- Product profiles (`/srv/app-dist/profiles/<product>.json`) and uploaded
+  icons (`/srv/app-dist/public/p/<product>/assets/`) are part of the data
+  directory — include `profiles/` in backups (section 7).
+
+Role of the console: edit product name/tagline/website/releases links and
+upload/remove the icon; edit release notes, mandatory flag, minimum supported
+version, release page URL, asset display names and filenames (old URLs stay
+valid after a rename); upload an installer to publish manually (stable updates
+the public page, beta/preview do not); roll back / set the current version.
 
 ## 4.2 Docker Hub image publishing and pull-based deployment
 
@@ -760,7 +825,8 @@ Back up these paths regularly (suggested location `/var/backups/app-dist/`):
 | Path | Why | Suggested method |
 | --- | --- | --- |
 | `/srv/app-dist/manifests/` | Pointers + version metadata (small, critical) | daily `tar -czf` |
-| `/srv/app-dist/public/` | Landing pages (regenerated on publish, cheap to keep) | daily `tar -czf` |
+| `/srv/app-dist/profiles/` | Product profile (name, tagline, links, icon URL) | daily `tar -czf` |
+| `/srv/app-dist/public/` | Landing pages + uploaded icons under `public/p/<product>/assets/` (landing pages are regenerated on changes; icons are content-addressed uploads) | daily `tar -czf` |
 | `/srv/app-dist/files/` | Installer artifacts (large) | periodic `rsync -a` to object storage / another disk |
 | `/etc/app-dist/dist-publisher.env` | Token hashes + config (contains no plaintext tokens) | root-only backup, mode 600 |
 | `/etc/systemd/system/dist-publisher.service` | Unit file | config backup |
@@ -771,7 +837,7 @@ Example (adjust paths/retention):
 ```bash
 sudo install -d -m 700 /var/backups/app-dist
 STAMP="$(date +%Y%m%d-%H%M%S)"
-sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests public
+sudo tar -czf "/var/backups/app-dist/manifests-$STAMP.tar.gz" -C /srv/app-dist manifests profiles public
 sudo tar -czf "/var/backups/app-dist/config-$STAMP.tar.gz" -C /etc/app-dist dist-publisher.env /etc/systemd/system/dist-publisher.service
 # Large artifacts (optional, off-box preferred):
 # rsync -a /srv/app-dist/files/ backup-host:/backups/app-dist/files/
@@ -840,6 +906,11 @@ For a Docker Compose deployment the service step is
 - `/srv/app-dist/{files,manifests,public}` must be readable by the OpenResty
   worker user (dirs 755, files 644 — the service sets file modes explicitly and
   the unit uses `UMask=0022`).
+- Management console: keep `DIST_ADMIN_TOKEN_SHA256` (hash only) in the
+  600-mode env file; never put the plaintext admin password in the repository
+  or env file. Admin sessions are `HttpOnly; SameSite=Strict` (and `Secure`
+  behind HTTPS); login failures are rate-limited per IP by the Go service.
+  Keep `/admin` reachable only over HTTPS through OpenResty.
 - Optional: add `limit_req_zone` + `limit_req` on `/api/` in the OpenResty
   `http {}` context to throttle publish attempts; restrict `/api/` by source
   IP if publishes only come from GitHub Actions (not required — tokens are
@@ -853,7 +924,13 @@ For a Docker Compose deployment the service step is
 | `413` from OpenResty before reaching Go | `client_max_body_size 1024m` in `/api/` location |
 | `401` with correct token | Hash in env must be SHA-256 of the exact token (`printf '%s' "$TOKEN" \| sha256sum`); restart after editing env |
 | `403` on GET of `/files/` | OpenResty `limit_except GET HEAD`; or wrong file path/product |
-| Landing page 404 | No publish yet, or `public/p/<product>/index.html` missing; republish or rollback |
+| Landing page 404 | No publish yet, or `public/p/<product>/index.html` missing; republish or rollback / save the product profile |
+| `/admin` shows 「管理后台尚未启用」 (503) | `DIST_ADMIN_TOKEN_SHA256` is unset or invalid in the env file; set the 64-hex SHA-256 hash and restart / `up -d --force-recreate` |
+| `/admin` shows 「管理后台尚未安装」 (503) | `DIST_ADMIN_STATIC_DIR` (default `/usr/local/share/dist-admin`) has no `index.html`; copy the built `admin-web/dist` there or set the env var |
+| Admin login returns 401 `invalid_token` | Verify the password hashes to the exact `DIST_ADMIN_TOKEN_SHA256` (`printf '%s' "$PASS" \| sha256sum`); restart after editing env |
+| Admin login returns 429 `rate_limited` | Too many failed logins from that IP (10 per 5 minutes); wait for the window to slide or fix the password |
+| Old installer URL after renaming an asset | Expected: the old path is kept as a compatibility alias (hardlink/copy), so both old and new URLs return 200 |
+| Admin icon upload rejected (413/400) | PNG/JPEG only, ≤ 512 KiB, width/height ≤ 4096 px; see `docs/protocol.md` section 5.3 |
 | Permission denied writing `/srv/app-dist` | Ownership `appdist:appdist`; `ReadWritePaths=/srv/app-dist` in unit; `ProtectSystem=strict`. Docker: `sudo chown -R 10001:10001 /srv/app-dist` |
 | Publish times out on large files | Align `DIST_UPLOAD_TIMEOUT` (server), `client_body_timeout` / `proxy_send_timeout` (OpenResty), and the action `timeout` input |
 | Docker: container restarting / unhealthy | `docker compose -f deploy/docker-compose.yml logs dist-publisher`; check `/srv/app-dist` is owned by `10001:10001` and `deploy/dist-publisher.env` exists with valid hashes |

@@ -15,11 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dick86114/app-update-platform/server/internal/admin"
 	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
 	"github.com/dick86114/app-update-platform/server/internal/auth"
 	"github.com/dick86114/app-update-platform/server/internal/config"
 	"github.com/dick86114/app-update-platform/server/internal/landing"
 	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/app-update-platform/server/internal/profile"
 )
 
 // UploadedAsset is a verified upload ready to be committed.
@@ -49,11 +51,12 @@ type PublishResult struct {
 // Service owns the distribution data directory and implements publish and
 // rollback operations.
 type Service struct {
-	cfg   config.Config
-	auth  *auth.Authenticator
-	log   *slog.Logger
-	locks *keyedMutex
-	now   func() time.Time
+	cfg      config.Config
+	auth     *auth.Authenticator
+	profiles *profile.Store
+	log      *slog.Logger
+	locks    *keyedMutex
+	now      func() time.Time
 }
 
 // NewService validates cfg, prepares the data directory layout and returns a
@@ -70,15 +73,21 @@ func NewService(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure tokens: %w", err)
 	}
+	if _, err := admin.NewAuthenticator(cfg.AdminTokenSHA256); err != nil {
+		return nil, fmt.Errorf("configure admin token: %w", err)
+	}
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	profiles := profile.NewStore(cfg.DataDir)
+	profiles.SetClock(time.Now)
 	s := &Service{
-		cfg:   cfg,
-		auth:  authn,
-		log:   logger,
-		locks: newKeyedMutex(),
-		now:   time.Now,
+		cfg:      cfg,
+		auth:     authn,
+		profiles: profiles,
+		log:      logger,
+		locks:    newKeyedMutex(),
+		now:      time.Now,
 	}
 	if err := s.ensureLayout(); err != nil {
 		return nil, err
@@ -124,6 +133,7 @@ func (s *Service) ensureLayout() error {
 		{dataDir, 0o755},
 		{filepath.Join(dataDir, "files"), 0o755},
 		{filepath.Join(dataDir, "manifests"), 0o755},
+		{filepath.Join(dataDir, "profiles"), 0o755},
 		{filepath.Join(dataDir, "public"), 0o755},
 		{filepath.Join(dataDir, "public", "p"), 0o755},
 		{filepath.Join(dataDir, "tmp"), 0o700},
@@ -175,6 +185,36 @@ func (s *Service) assetFile(product, platform, version, filename string) (string
 
 func (s *Service) landingFile(product string) (string, error) {
 	return safeJoin(s.cfg.DataDir, "public", "p", product, "index.html")
+}
+
+func (s *Service) defaultProductName(product string) string {
+	if name := strings.TrimSpace(s.cfg.ProductNames[product]); name != "" {
+		return name
+	}
+	return product
+}
+
+// loadProfile returns the stored profile for product, falling back to the
+// default profile (configured display name or product ID). Unreadable or
+// corrupt profile files are logged and ignored so the landing page keeps
+// rendering with defaults.
+func (s *Service) loadProfile(product string) profile.Profile {
+	p, ok, err := s.profiles.Load(product)
+	if err != nil {
+		s.log.Warn("ignoring unreadable product profile", "product", product, "error", err)
+		ok = false
+	}
+	if !ok {
+		return profile.Default(product, s.defaultProductName(product))
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		p.Name = s.defaultProductName(product)
+	}
+	if p.SchemaVersion == 0 {
+		p.SchemaVersion = profile.SchemaVersion
+	}
+	p.Product = product
+	return p
 }
 
 // Publish commits a validated publish request. It is safe for concurrent use;
@@ -552,11 +592,12 @@ func buildManifest(v manifest.ValidatedPublish, baseURL string, publishedAt time
 	}
 	for i, a := range v.Assets {
 		m.Assets = append(m.Assets, manifest.Asset{
-			Arch:     a.Arch,
-			Filename: a.Filename,
-			URL:      manifest.JoinURL(baseURL, manifest.FilePath(v.Product, v.Platform, v.Version, a.Filename)),
-			SHA256:   a.SHA256,
-			Size:     assets[i].Size,
+			Arch:        a.Arch,
+			Filename:    a.Filename,
+			DisplayName: a.DisplayName,
+			URL:         manifest.JoinURL(baseURL, manifest.FilePath(v.Product, v.Platform, v.Version, a.Filename)),
+			SHA256:      a.SHA256,
+			Size:        assets[i].Size,
 		})
 	}
 	return m
@@ -590,7 +631,7 @@ func semanticallyEqual(a, b manifest.Manifest) bool {
 	}
 	for _, y := range b.Assets {
 		x, ok := am[key{y.Arch, y.Filename}]
-		if !ok || x.SHA256 != y.SHA256 || x.Size != y.Size {
+		if !ok || x.SHA256 != y.SHA256 || x.Size != y.Size || x.DisplayName != y.DisplayName {
 			return false
 		}
 	}
@@ -708,13 +749,14 @@ func platformOrder(platform string) int {
 // the stable history. Only the stable channel is ever shown publicly; beta and
 // other channels remain publishable and readable through the manifest API.
 func (s *Service) buildLandingPage(product, baseURL string) (landing.Page, error) {
-	name := s.cfg.ProductNames[product]
-	if name == "" {
-		name = product
-	}
+	prof := s.loadProfile(product)
 	page := landing.Page{
 		Product:     product,
-		ProductName: name,
+		ProductName: prof.Name,
+		Tagline:     prof.Tagline,
+		IconURL:     prof.IconURL,
+		WebsiteURL:  prof.WebsiteURL,
+		ReleasesURL: prof.ReleasesURL,
 		GeneratedAt: s.now().UTC(),
 	}
 	platformsDir, err := safeJoin(s.cfg.DataDir, "manifests", product)
