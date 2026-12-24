@@ -23,7 +23,7 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/admin/           admin token hash verification, in-memory sessions, login rate limiting
   internal/profile/         product profile storage/validation (<data>/profiles/<product>.json)
   internal/atomicfile/      temp + fsync + rename atomic file writes
-  internal/publish/         publish/rollback service, admin API (profile/icon/releases/publish/rollback), history index, static serving, HTTP API
+  internal/publish/         publish/rollback service, admin API (products/tokens/profile/icon/releases/publish/rollback/retention/storage/cleanup/sweep), product registry, retention cleanup, history index, static serving, HTTP API
   internal/landing/         static landing page renderer (direction B) + embedded QR PNG
 admin-web/                  management console SPA (React + TypeScript + Vite, base /admin/)
 Dockerfile                  multi-stage image (Go 1.22 static binary + Node 22 admin-web build → Alpine, UID 10001)
@@ -90,11 +90,53 @@ Sign in with the plaintext password and a cookie jar:
 curl -fsS -c /tmp/admin.jar -H 'Content-Type: application/json' \
   -d '{"token":"dev-admin-password"}' http://127.0.0.1:8081/api/v1/admin/login
 curl -fsS -b /tmp/admin.jar http://127.0.0.1:8081/api/v1/admin/products/mytoken/releases
+# Add a new product (token is shown once in the response; save it immediately):
+curl -fsS -b /tmp/admin.jar -H 'Content-Type: application/json' \
+  -d '{"product":"newapp","name":"New App"}' http://127.0.0.1:8081/api/v1/admin/products
+# Rotate a registry product token (old token stops working immediately):
+curl -fsS -b /tmp/admin.jar -X POST http://127.0.0.1:8081/api/v1/admin/products/newapp/token/rotate
 ```
 
 See [`docs/protocol.md`](docs/protocol.md#5-management-api-apiv1admin) for the
-full admin API (profile/icon editing, release patch/rename, manual publish,
-rollback) and [`docs/runbook.md`](docs/runbook.md) for curl examples.
+full admin API (product creation/token rotation, profile/icon editing, release
+patch/rename, manual publish, rollback, retention policy, storage usage,
+cleanup, version deletion, sweep) and [`docs/runbook.md`](docs/runbook.md) for
+curl examples.
+
+## Products, publish tokens and storage cleanup
+
+- **新增产品**：在管理后台「新增产品」（或 `POST /api/v1/admin/products`）生成发布令牌；也可继续用 `.env` 的 `DIST_TOKENS` 手动方式配置（改环境变量并重启）。
+- **Product sources**: effective products are the union of `DIST_TOKENS`
+  env-configured products (`source: "env"`, e.g. `mytoken`) and products added
+  from the management console / `POST /api/v1/admin/products` (`source:
+  "registry"`, stored at `<DataDir>/products/<product>.json`, mode `0600`).
+  Adding a product generates a random publish token (64 lowercase hex) that is
+  returned **once**; only its SHA-256 hash is stored. Registry products work
+  with the public publish/rollback API, landing page and all admin endpoints
+  immediately, without restarting the service.
+- **Token rotation**: `POST /api/v1/admin/products/{product}/token/rotate`
+  issues a new token (returned once) for registry products and invalidates the
+  old token immediately. Env products are managed by `DIST_TOKENS` and return
+  `409 env_managed_product` — edit the env file and restart instead.
+- **Retention policy** (`GET/PUT /api/v1/admin/products/{product}/retention`,
+  stored at `<DataDir>/settings/<product>.json`): defaults are `keepVersions=5`,
+  `keepDays=0` (0 disables the time rule), `autoCleanup=true`, ranges
+  `keepVersions` 1–100 and `keepDays` 0–3650. A version is kept when it is any
+  channel's `latest.json`, or among the newest `keepVersions`, or (when
+  `keepDays > 0`) published within the last `keepDays` days. Automatic cleanup
+  runs at startup, after each publish, and via
+  `POST .../cleanup` (`dryRun` preview supported); nothing referenced by a
+  channel's `latest.json` is ever deleted.
+- **Storage & manual cleanup**: `GET .../storage` reports installer usage
+  (shared files counted once, `disk` from `statfs`),
+  `DELETE .../releases/{platform}/{version}` deletes a non-latest version
+  across all channels and rebuilds landing/history, and `POST .../sweep` removes
+  unreferenced `files/<product>/<platform>/<version>/` directories.
+- **Backup tip**: installer files and version manifests older than the
+  retention policy are cleaned automatically (on startup and after publishes).
+  To keep more history, raise `keepVersions`/`keepDays` or disable
+  `autoCleanup`; include `profiles/`, `products/`, `settings/`, `public/` and
+  `manifests/` in backups (plus `files/` if you archive installers).
 
 ## Release history index (`history.json`)
 
@@ -151,9 +193,12 @@ Management console / admin API:
 - Compose loads the entire `env_file`, so `DIST_ADMIN_TOKEN_SHA256` and
   `DIST_ADMIN_STATIC_DIR` pass through without editing
   `deploy/docker-compose.yml`.
-- Product profiles (`/srv/app-dist/profiles/`) and uploaded icons
-  (`/srv/app-dist/public/p/<product>/assets/`) live in the data directory and
-  must be included in backups.
+- Product profiles (`/srv/app-dist/profiles/`), the product registry and
+  retention settings (`/srv/app-dist/products/` `0600`, `/srv/app-dist/settings/`)
+  and uploaded icons (`/srv/app-dist/public/p/<product>/assets/`) live in the
+  data directory and must be included in backups. Older installers/manifests
+  outside the retention policy are auto-cleaned (startup and after publish);
+  raise `keepVersions`/`keepDays` or disable `autoCleanup` to retain more.
 
 Upgrade from a published Docker Hub image: update `deploy/dist-publisher.env`
 first, then pull and recreate the container so the new env file is loaded, and
@@ -245,15 +290,21 @@ environment/curl config only and is never logged.
 - This repository contains **no real tokens, keys, passwords, domains or
   certificates** — only placeholders such as `download.example.com` and
   `0000…0000` hashes.
-- The server stores only SHA-256 hashes of per-product publish tokens and the
-  admin password (`DIST_ADMIN_TOKEN_SHA256`) and compares them in constant
-  time; cross-product use is rejected with `403`. Admin sessions are
+- The server stores only SHA-256 hashes of publish tokens (env `DIST_TOKENS`
+  or `<DataDir>/products/<product>.json`, mode `0600`) and the admin password
+  (`DIST_ADMIN_TOKEN_SHA256`) and compares them in constant time; cross-product
+  use is rejected with `403`. New/rotated registry tokens are shown once in the
+  create/rotate response and are never logged or returned again; env tokens
+  cannot be rotated through the API. Admin sessions are
   `HttpOnly; SameSite=Strict` cookies (plus `Secure` over HTTPS) kept in
-  memory; login failures are rate-limited per IP. Profile/icon edits and
-  release renames are validated and written atomically under the per-product
-  lock; old download URLs stay valid after a rename.
+  memory; login failures are rate-limited per IP. Profile/icon edits, release
+  renames, retention changes, cleanup, sweep and version deletion are validated
+  and run atomically under the per-product lock; old download URLs stay valid
+  after a rename, and deletions never follow symlinks or remove any channel's
+  latest version.
 - All path segments are strictly validated (`^[a-z0-9][a-z0-9_-]{0,31}$`,
-  semver, filename regex) and joined under the data root with traversal checks.
+  semver, filename regex) and joined under the data root with traversal checks;
+  cleanup/deletion additionally reject symbolic links in inspected paths.
 - Uploads are streamed to temp files with size limits; failures clean up;
   manifests, pointers and landing pages are written atomically.
 - Only `127.0.0.1:8081` is bound; expose only 443 through OpenResty.
