@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Verify the production bundle stays self-contained (no external runtime assets).
 // Run after `npm run build`: npm run check:dist
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,16 @@ function walk(dir) {
     else out.push(full);
   }
   return out;
+}
+
+function requireDistFile(value, message) {
+  const rel = value.slice('/admin/'.length);
+  const target = join(distDir, rel);
+  try {
+    if (!statSync(target).isFile()) throw new Error('not a file');
+  } catch {
+    fail(message);
+  }
 }
 
 let files;
@@ -45,20 +55,52 @@ if (indexHtml) {
     const value = match[1];
     if (/^(https?:)?\/\//i.test(value)) {
       fail(`index.html references an external resource: ${value}`);
+      continue;
     }
-    if (value.startsWith('/admin/assets/')) foundAdminAsset = true;
-    if (value.startsWith('/admin/assets/')) {
-      const rel = value.slice('/admin/'.length);
-      const target = join(distDir, rel);
-      try {
-        readFileSync(target);
-      } catch {
-        fail(`index.html references a missing local asset: ${value}`);
-      }
+    if (/^data:/i.test(value)) {
+      fail(`index.html contains an inline data URI resource: ${value.slice(0, 60)}…`);
+      continue;
+    }
+    if (value.startsWith('/admin/')) {
+      if (value.startsWith('/admin/assets/')) foundAdminAsset = true;
+      requireDistFile(value, `index.html references a missing local asset: ${value}`);
     }
   }
   if (!foundAdminAsset) {
     fail('index.html does not reference any /admin/assets/* bundle');
+  }
+}
+
+const manifestFile = join(distDir, 'manifest.json');
+if (existsSync(manifestFile)) {
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  } catch (err) {
+    fail(`dist/manifest.json is not valid JSON: ${err.message}`);
+  }
+  if (manifest && typeof manifest === 'object') {
+    if (manifest.start_url !== '/admin/') {
+      fail(`manifest.json start_url must be /admin/, got ${JSON.stringify(manifest.start_url)}`);
+    }
+    if (manifest.scope !== '/admin/') {
+      fail(`manifest.json scope must be /admin/, got ${JSON.stringify(manifest.scope)}`);
+    }
+    if (!Array.isArray(manifest.icons) || manifest.icons.length === 0) {
+      fail('manifest.json has no icons');
+    } else {
+      manifest.icons.forEach((icon, index) => {
+        const src = icon && typeof icon.src === 'string' ? icon.src : '';
+        if (!src.startsWith('/admin/')) {
+          fail(`manifest.json icons[${index}].src is not under /admin/: ${src || '(missing)'}`);
+          return;
+        }
+        requireDistFile(
+          src,
+          `manifest.json icons[${index}].src references a missing file: ${src}`,
+        );
+      });
+    }
   }
 }
 
@@ -107,5 +149,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `✓ dist check passed: ${jsCount} JS + ${cssCount} CSS bundles, /admin/ base, no external runtime resources`,
+  `✓ dist check passed: ${jsCount} JS + ${cssCount} CSS bundles, /admin/ base, local brand assets + manifest, no external runtime resources`,
 );

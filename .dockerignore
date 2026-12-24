@@ -9,6 +9,8 @@
 !admin-web/package.json
 !admin-web/package-lock.json
 !admin-web/index.html
+!admin-web/public
+!admin-web/public/**
 !admin-web/tsconfig.json
 !admin-web/vite.config.ts
 !admin-web/src

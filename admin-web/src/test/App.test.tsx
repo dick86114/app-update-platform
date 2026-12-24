@@ -31,6 +31,21 @@ async function loginAs(user: User): Promise<void> {
 }
 
 describe('login and session', () => {
+  it('renders the brand mark image instead of an inline SVG on login', async () => {
+    render(<App />);
+    expect(await screen.findByLabelText('管理口令')).toBeInTheDocument();
+    const mark = document.querySelector('.login-mark');
+    expect(mark).not.toBeNull();
+    const img = mark?.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img).toHaveAttribute('src', '/admin/icon-192x192.png');
+    expect(img).toHaveAttribute('alt', '');
+    expect(img).toHaveAttribute('aria-hidden', 'true');
+    expect(img).toHaveAttribute('decoding', 'async');
+    expect(img).not.toHaveAttribute('draggable', 'true');
+    expect(mark?.querySelector('svg')).toBeNull();
+  });
+
   it('validates the token and maps 401 / 429 / 503 login errors', async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -77,6 +92,12 @@ describe('login and session', () => {
 
     expect(await screen.findByText('无法加载管理数据')).toBeInTheDocument();
     expect(screen.getByText('服务端内部错误，请稍后重试。')).toBeInTheDocument();
+    const state = screen.getByText('无法加载管理数据').closest('.workspace-state');
+    const stateMark = state?.querySelector('img');
+    expect(stateMark).not.toBeNull();
+    expect(stateMark).toHaveAttribute('src', '/admin/icon-192x192.png');
+    expect(stateMark).toHaveClass('state-mark');
+    expect(state?.querySelector('svg')).toBeNull();
 
     server.clearFailure();
     await user.click(screen.getByRole('button', { name: '重试' }));
