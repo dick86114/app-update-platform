@@ -163,6 +163,33 @@ scripts/publish-dist.sh \
 - The same script is wrapped by the composite action
   `actions/publish-dist/action.yml`.
 
+## Release history index (`history.json`)
+
+Each channel directory also serves a public static history index at
+`/manifests/<product>/<platform>/<channel>/history.json` (`application/json`,
+`Cache-Control: no-cache`, no authentication; schema in
+[`docs/protocol.md` §3.1](protocol.md#31-release-history-index-historyjson)).
+It is rebuilt after every publish, rollback, release PATCH, profile update and
+icon change, and contains releases sorted semver-descending (max 100, no
+assets).
+
+Upgrading to **0.2.1** automatically backfills `history.json` for existing
+`manifests/<product>/<platform>/<channel>` directories on startup (for example
+versions 6.5.8 and 6.5.9 already published), so no re-publish is needed. A
+failure in one directory is logged (`failed to backfill history index`) and
+never blocks startup. `history.json` only lists versions synchronized to the
+distribution platform; older GitHub-only versions remain available on GitHub.
+
+Verify after upgrading or publishing:
+
+```bash
+curl -fsS -o /dev/null -w '%{http_code} %{content_type}\n' \
+  "$DIST_BASE_URL/manifests/mytoken/mac/stable/history.json"   # 200 application/json
+curl -fsS -D - -o /dev/null \
+  "$DIST_BASE_URL/manifests/mytoken/android/stable/history.json" | grep -i '^cache-control'   # no-cache
+curl -fsS "$DIST_BASE_URL/manifests/mytoken/mac/stable/history.json" | head -c 400
+```
+
 ## Rollback to a previous version
 
 ```bash

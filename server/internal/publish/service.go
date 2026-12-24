@@ -92,6 +92,7 @@ func NewService(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	if err := s.ensureLayout(); err != nil {
 		return nil, err
 	}
+	s.backfillHistories()
 	return s, nil
 }
 
@@ -731,6 +732,9 @@ func (s *Service) regenerateLanding(product, baseURL string) error {
 	if err := atomicfile.WriteFile(path, html, 0o644); err != nil {
 		return errInternal("write landing page: %v", err)
 	}
+	if err := s.regenerateHistories(product); err != nil {
+		return errInternal("regenerate history index: %v", err)
+	}
 	return nil
 }
 
@@ -855,58 +859,27 @@ func (s *Service) pickLatestManifest(product, platform string) (m manifest.Manif
 const maxHistoryEntries = 50
 
 func (s *Service) listHistory(product, platform, channel, currentVersion, baseURL string) ([]landing.HistoryItem, error) {
-	versionsDir, err := safeJoin(s.cfg.DataDir, "manifests", product, platform, channel, "versions")
+	manifests, err := s.scanVersionManifests(product, platform, channel)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(versionsDir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	type item struct {
-		version string
-		m       manifest.Manifest
-	}
-	var items []item
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+	filtered := make([]manifest.Manifest, 0, len(manifests))
+	for _, m := range manifests {
+		if m.Version == currentVersion {
 			continue
 		}
-		version := strings.TrimSuffix(e.Name(), ".json")
-		if !manifest.ValidVersion(version) || version == currentVersion {
-			continue
-		}
-		data, rerr := os.ReadFile(filepath.Join(versionsDir, e.Name()))
-		if rerr != nil {
-			s.log.Warn("skipping unreadable version manifest", "file", e.Name(), "error", rerr)
-			continue
-		}
-		m, perr := manifest.ParseManifest(data)
-		if perr != nil {
-			s.log.Warn("skipping corrupt version manifest", "file", e.Name(), "error", perr)
-			continue
-		}
-		if m.Product != product || m.Platform != platform || m.Channel != channel || m.Version != version {
-			continue
-		}
-		items = append(items, item{version: version, m: m})
+		filtered = append(filtered, m)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		return manifest.CompareVersions(items[i].version, items[j].version) > 0
-	})
-	if len(items) > maxHistoryEntries {
-		items = items[:maxHistoryEntries]
+	if len(filtered) > maxHistoryEntries {
+		filtered = filtered[:maxHistoryEntries]
 	}
-	out := make([]landing.HistoryItem, 0, len(items))
-	for _, it := range items {
+	out := make([]landing.HistoryItem, 0, len(filtered))
+	for _, m := range filtered {
 		out = append(out, landing.HistoryItem{
-			Version:     it.version,
-			PublishedAt: it.m.PublishedAt,
-			ManifestURL: manifest.JoinURL(baseURL, manifest.VersionManifestPath(product, platform, channel, it.version)),
-			Assets:      it.m.Assets,
+			Version:     m.Version,
+			PublishedAt: m.PublishedAt,
+			ManifestURL: manifest.JoinURL(baseURL, manifest.VersionManifestPath(product, platform, channel, m.Version)),
+			Assets:      m.Assets,
 		})
 	}
 	return out, nil
