@@ -18,9 +18,11 @@ error codes and security model of the app update distribution platform.
   service.
 
 The Go service writes every file atomically (temp file in the same directory,
-`fsync`, `rename`) and regenerates the product landing page after each publish
-or rollback. Operations for the same product are serialised with an in-process
-mutex; run a single `dist-publisher` instance per data directory.
+`fsync`, `rename`) and regenerates the product landing page and channel
+history indexes (`history.json`) after each publish or rollback, release edit,
+profile update or icon change. Operations for the same product are serialised
+with an in-process mutex; run a single `dist-publisher` instance per data
+directory.
 
 ## 2. URL contract
 
@@ -34,6 +36,7 @@ request (`X-Forwarded-Proto` / TLS / `Host`); production should set
 | --- | --- |
 | Update pointer (latest) | `/manifests/<product>/<platform>/<channel>/latest.json` |
 | Version metadata | `/manifests/<product>/<platform>/<channel>/versions/<version>.json` |
+| Release history index | `/manifests/<product>/<platform>/<channel>/history.json` (public GET, `Cache-Control: no-cache`) |
 | Installer file | `/files/<product>/<platform>/<version>/<filename>` |
 | Download landing page | `/p/<product>/` |
 | Uploaded product icon | `/p/<product>/assets/icon-<sha256 first 12 hex>.<png\|jpg>` |
@@ -48,6 +51,7 @@ Examples:
 
 - `https://download.example.com/manifests/mytoken/mac/stable/latest.json`
 - `https://download.example.com/manifests/mytoken/android/stable/latest.json`
+- `https://download.example.com/manifests/mytoken/mac/stable/history.json`
 - `https://download.example.com/files/mytoken/mac/6.5.8/MyToken-6.5.8-arm64.dmg`
 - `https://download.example.com/p/mytoken/`
 
@@ -118,6 +122,86 @@ Client-side validation requirements (all clients):
 - Require every asset URL to be HTTPS and its host to equal the configured
   distribution host (prevents pointer tampering from redirecting downloads).
 - Ignore unknown fields for forward compatibility.
+
+### 3.1 Release history index (`history.json`)
+
+Each existing `manifests/<product>/<platform>/<channel>/` directory also has a
+public, read-only static release history index at
+`/manifests/<product>/<platform>/<channel>/history.json`. It is served by the
+existing OpenResty `/manifests/` alias (and by `DIST_SERVE_STATIC=true` in local
+mode) as `application/json` with `Cache-Control: no-cache`; no authentication
+is required.
+
+Schema (`schemaVersion` 1):
+
+```json
+{
+  "schemaVersion": 1,
+  "product": "mytoken",
+  "platform": "mac",
+  "channel": "stable",
+  "generatedAt": "2026-12-24T02:00:00Z",
+  "releases": [
+    {
+      "version": "6.5.9",
+      "versionCode": 0,
+      "publishedAt": "2026-12-23T17:33:22Z",
+      "notes": "release notes plain text / Markdown",
+      "mandatory": false,
+      "minSupportedVersion": null,
+      "releasePageURL": "https://github.com/dick86114/MyToken/releases/tag/v6.5.9"
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `schemaVersion` | int | Always `1`. Clients must reject other values. |
+| `product`, `platform`, `channel` | string | Match the URL path and the requested channel. |
+| `generatedAt` | string | RFC 3339 UTC timestamp when the index was generated. |
+| `releases` | array | Release entries sorted by semantic version descending, at most **100**; `[]` when the channel has no valid releases. |
+| `releases[].version` | string | Semantic version; the path segment in `versions/<version>.json`. |
+| `releases[].versionCode` | int | Android `versionCode`; `0` for mac when omitted. |
+| `releases[].publishedAt` | string | RFC 3339 timestamp copied from the version manifest. |
+| `releases[].notes` | string | Plain text / Markdown copied from the manifest (JSON HTML escaping disabled; clients escape when rendering). |
+| `releases[].mandatory` | bool | Copied from the manifest. |
+| `releases[].minSupportedVersion` | string \| null | Copied from the manifest; `null` when unset. |
+| `releases[].releasePageURL` | string | Copied from the manifest; empty string `""` when unset. |
+
+History entries intentionally contain **no `assets`** to keep the document
+small; clients fetch `latest.json` or `versions/<version>.json` for download
+URLs, checksums and sizes. Unknown fields should be ignored for forward
+compatibility.
+
+Generation and coverage:
+
+- **When written**: `history.json` is rebuilt for every existing
+  `platform/channel` directory of the product whenever the landing page is
+  regenerated — publish (new version, idempotent re-publish, `allowReplace`,
+  `historical=true`), rollback, release `PATCH` (metadata edits and asset
+  renames), profile updates and icon upload/removal. It is written atomically
+  (mode `0644`) in the same JSON style as manifests (2-space indent, trailing
+  newline).
+- **Startup backfill**: on service start (`NewService`), after the data
+  layout is prepared, every existing product/platform/channel directory is
+  scanned and its `history.json` is generated. Upgrading to 0.2.1 therefore
+  makes existing manifests (for example versions 6.5.8 and 6.5.9 published
+  before the index existed) available without re-publishing. A failure in one
+  directory is logged and never blocks startup or the remaining directories.
+- **Source of entries**: `versions/*.json` files whose filename is a valid
+  semantic version and whose manifest parses and matches the path's
+  `product`/`platform`/`channel`/`version`. Unreadable, corrupt or
+  identity-mismatched files are skipped and logged with a server-side warning
+  (the same rules the landing page uses for its history list).
+- **Coverage**: only versions synchronized to the distribution platform appear
+  in `history.json`. Older GitHub-only releases are not included; clients may
+  fall back to the GitHub release list when the distribution origin fails.
+- **Ordering and limit**: semantic-version descending (`6.5.10` before
+  `6.5.9`), capped at the 100 newest releases. An existing channel directory
+  with no valid versions still gets a `history.json` with `"releases": []`.
+  The public landing page keeps its own separate history list (stable channel,
+  current version excluded, up to 50 entries).
 
 ## 4. Authentication
 

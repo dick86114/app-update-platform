@@ -23,7 +23,7 @@ server/                     Go publish service (standard library + skip2/go-qrco
   internal/admin/           admin token hash verification, in-memory sessions, login rate limiting
   internal/profile/         product profile storage/validation (<data>/profiles/<product>.json)
   internal/atomicfile/      temp + fsync + rename atomic file writes
-  internal/publish/         publish/rollback service, admin API (profile/icon/releases/publish/rollback), static serving, HTTP API
+  internal/publish/         publish/rollback service, admin API (profile/icon/releases/publish/rollback), history index, static serving, HTTP API
   internal/landing/         static landing page renderer (direction B) + embedded QR PNG
 admin-web/                  management console SPA (React + TypeScript + Vite, base /admin/)
 Dockerfile                  multi-stage image (Go 1.22 static binary + Node 22 admin-web build → Alpine, UID 10001)
@@ -75,6 +75,7 @@ export DIST_TOKEN="dev-token-mytoken"
 scripts/publish-dist.sh --product mytoken --platform mac --version 6.5.8 \
   --arch arm64 --file ./MyToken-6.5.8-arm64.dmg --notes "First test release"
 curl -s http://127.0.0.1:8081/manifests/mytoken/mac/stable/latest.json
+curl -s http://127.0.0.1:8081/manifests/mytoken/mac/stable/history.json
 curl -s http://127.0.0.1:8081/p/mytoken/
 ```
 
@@ -94,6 +95,26 @@ curl -fsS -b /tmp/admin.jar http://127.0.0.1:8081/api/v1/admin/products/mytoken/
 See [`docs/protocol.md`](docs/protocol.md#5-management-api-apiv1admin) for the
 full admin API (profile/icon editing, release patch/rename, manual publish,
 rollback) and [`docs/runbook.md`](docs/runbook.md) for curl examples.
+
+## Release history index (`history.json`)
+
+Every channel directory exposes a public read-only static history index at
+`/manifests/<product>/<platform>/<channel>/history.json` (`application/json`,
+`Cache-Control: no-cache`), rebuilt after every publish, rollback, release
+PATCH, profile update and icon change. Upgrading to **0.2.1** automatically
+generates `history.json` for existing data on startup — including versions
+already synchronized before the upgrade — without re-publishing; a failure in
+one directory is logged and does not block startup. The index lists only
+versions synced to the distribution platform (semver descending, at most 100
+entries, no assets); older GitHub-only versions remain on GitHub. Verify after
+upgrading:
+
+```bash
+curl -fsS -o /dev/null -w '%{http_code}\n' \
+  https://<domain>/manifests/mytoken/mac/stable/history.json   # 200
+```
+
+Schema and generation details: [`docs/protocol.md` §3.1](docs/protocol.md#31-release-history-index-historyjson).
 
 ## Docker Compose (alternative deployment)
 
