@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 // APIError is an error that maps directly to an HTTP JSON error response.

@@ -1,4 +1,4 @@
-import type { SVGProps } from 'react';
+import type { ImgHTMLAttributes, SVGProps } from 'react';
 
 type IconProps = SVGProps<SVGSVGElement>;
 
@@ -200,44 +200,16 @@ export function IconRefresh(props: IconProps) {
   );
 }
 
-/** Inline brand mark used on the login screen and empty states. */
-export function BrandMark(props: IconProps) {
+/** Brand mark image used on the login screen and empty states. */
+export function BrandMark(props: ImgHTMLAttributes<HTMLImageElement>) {
   return (
-    <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false" {...props}>
-      <rect x="4" y="4" width="112" height="112" rx="28" fill="#1c2532" />
-      <rect
-        x="4.75"
-        y="4.75"
-        width="110.5"
-        height="110.5"
-        rx="27.25"
-        fill="none"
-        stroke="#ffffff"
-        strokeOpacity=".14"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M60 84V38"
-        fill="none"
-        stroke="#3a9dff"
-        strokeWidth="8"
-        strokeLinecap="round"
-      />
-      <path
-        d="M40 56 60 36l20 20"
-        fill="none"
-        stroke="#eaf1fb"
-        strokeWidth="8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36 94h48"
-        fill="none"
-        stroke="#2f95ff"
-        strokeWidth="8"
-        strokeLinecap="round"
-      />
-    </svg>
+    <img
+      src="/admin/icon-192x192.png"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      decoding="async"
+      {...props}
+    />
   );
 }

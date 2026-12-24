@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Multi-stage image for dist-publisher (app-update-platform).
+# Multi-stage image for dist-publisher (applish).
 # Build from the repository root:
-#   docker build -t app-update-platform/dist-publisher:latest .
+#   docker build -t applish/dist-publisher:latest .
 # or let deploy/docker-compose.yml build it:
 #   docker compose -f deploy/docker-compose.yml up -d --build
 #
@@ -52,9 +52,9 @@ FROM alpine:3.20
 
 ARG VERSION=dev
 
-LABEL org.opencontainers.image.title="dist-publisher" \
-      org.opencontainers.image.description="App update distribution platform publish API server" \
-      org.opencontainers.image.source="https://github.com/dick86114/app-update-platform" \
+LABEL org.opencontainers.image.title="applish" \
+      org.opencontainers.image.description="applish — app update distribution platform publish API server" \
+      org.opencontainers.image.source="https://github.com/dick86114/applish" \
       org.opencontainers.image.version="${VERSION}"
 
 # Unprivileged runtime user (UID/GID 10001, matching the systemd "appdist"

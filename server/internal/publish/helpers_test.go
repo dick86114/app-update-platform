@@ -18,9 +18,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dick86114/app-update-platform/server/internal/auth"
-	"github.com/dick86114/app-update-platform/server/internal/config"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/auth"
+	"github.com/dick86114/applish/server/internal/config"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 const (

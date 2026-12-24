@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
-	"github.com/dick86114/app-update-platform/server/internal/profile"
+	"github.com/dick86114/applish/server/internal/atomicfile"
+	"github.com/dick86114/applish/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/profile"
 )
 
 // ProductSummary is one entry of GET /api/v1/admin/products.

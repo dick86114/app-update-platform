@@ -1,8 +1,8 @@
-# admin-web · app-update-platform 管理后台
+# admin-web · applish 管理后台
 
 React + TypeScript + Vite 单页管理后台，按设计方向 A（原生桌面 Native Craft）实现：三栏系统设置式窗口（侧栏导航 + 分组版本列表 + 右侧检查器）、登录、上传新安装包、产品信息、回滚确认、外观切换与 toast；支持后台新增产品、一次性发布令牌管理、存储与清理视图以及数据统计看板。
 
-构建产物输出到 `admin-web/dist`，`base: '/admin/'`，静态资源引用 `/admin/assets/...`。运行时零外链：无外部字体、CDN、图标库或统计脚本；图标全部为内联 SVG，样式为手写 CSS（含 CSS 变量与 `prefers-color-scheme` / `data-theme` 明暗主题）。
+构建产物输出到 `admin-web/dist`，`base: '/admin/'`，静态资源引用 `/admin/assets/...`。运行时零外链：无外部字体、CDN、图标库或统计脚本；界面图标为内联 SVG，品牌标识与 favicon / apple-touch-icon / PWA 图标为 `public/` 下的本地 PNG/ICO 资源，样式为手写 CSS（含 CSS 变量与 `prefers-color-scheme` / `data-theme` 明暗主题）。
 
 ## 命令
 
@@ -15,7 +15,7 @@ npm run dev       # 本地开发：http://localhost:5173/admin/，/api 代理到
 npm test -- --run # Vitest + jsdom + React Testing Library
 npm run build     # tsc --noEmit + vite build → dist/
 npm run preview   # 预览构建产物：http://localhost:4173/admin/（/api 同样代理到 127.0.0.1:8081）
-npm run check:dist # 校验 dist 仅引用 /admin/assets/* 且无外部运行时资源
+npm run check:dist # 校验 dist 的 /admin/ 本地资源与 manifest 完整且无外部运行时资源
 ```
 
 本地联调后端：
@@ -29,6 +29,27 @@ go run ./cmd/dist-publisher
 ```
 
 `vite.config.ts` 已配置 dev/preview 代理：`/api` → `http://127.0.0.1:8081`（同源 cookie 会话可用）。
+
+## 品牌资源
+
+- **来源**：主人提供的 `appupdate` 图标资源包（QM icon 导出，`appupdate-icons.zip` 的 `web/` 目录）；PNG/ICO 原样复制，不重编码、不压缩，字节与资源包一致。
+- **路径映射**：资源放在 `admin-web/public/`；Vite `base: '/admin/'` 会把 `public/` 下的文件原样复制到 `dist/` 根，运行时 URL 为 `/admin/<文件名>`。`index.html` 的 `<link>` 与 `manifest.json` 的 `icons[].src` 统一使用 `/admin/` 前缀；Go `serveAdmin` 对根级文件返回 `no-cache` 并按扩展名设置 Content-Type（png / ico / json）。
+- **文件清单与用途**：
+
+| 文件（`admin-web/public/`） | 运行时路径 | 用途 |
+| --- | --- | --- |
+| `favicon.ico` | `/admin/favicon.ico` | 多尺寸（16×16 + 32×32）浏览器 favicon |
+| `favicon-16x16.png` | `/admin/favicon-16x16.png` | 16×16 PNG favicon |
+| `favicon-32x32.png` | `/admin/favicon-32x32.png` | 32×32 PNG favicon |
+| `favicon-96x96.png` | `/admin/favicon-96x96.png` | 96×96 备用图标 |
+| `apple-touch-icon.png` | `/admin/apple-touch-icon.png` | 180×180 iOS 主屏图标 |
+| `icon-192x192.png` | `/admin/icon-192x192.png` | PWA 图标；登录页与空态的 `BrandMark`（`src/components/Icons.tsx`） |
+| `icon-512x512.png` | `/admin/icon-512x512.png` | PWA 图标 |
+| `icon-maskable-512x512.png` | `/admin/icon-maskable-512x512.png` | PWA maskable 图标 |
+| `manifest.json` | `/admin/manifest.json` | PWA 清单（`name`「applish 管理后台」、`short_name`「applish」、`start_url`/`scope` `/admin/`、主题/背景色 `#ffffff`、`display: standalone`） |
+
+- **如何替换**：把新资源按同名文件放入 `admin-web/public/`（保持原文件字节）；若文件名或尺寸变化，同步更新 `admin-web/index.html`、`admin-web/public/manifest.json` 与 `src/components/Icons.tsx` 中 `BrandMark` 的 `src`。替换后运行 `npm run build && npm run check:dist`（校验 `index.html` 的 `/admin/...` 本地引用、manifest 的 `start_url`/`scope` 及 `icons[].src` 均存在且无外链）。
+- **未纳入的资源**：不使用 `web/og-image.png`（含 QM 水印，且管理后台为 `noindex` 私有页面，无需社交分享图）；不纳入 `android/`、`ios/`、`macos/`、`windows/` 原生图标与 `extra/icon.svg`（263KB 内嵌位图，且本平台只有 Server + Web，无原生客户端）。
 
 ## 页面与交互
 
@@ -94,11 +115,12 @@ go run ./cmd/dist-publisher
 
 ```
 admin-web/
-  index.html                 入口 HTML（内联 data URI favicon 与主题预加载脚本）
+  index.html                 入口 HTML（/admin/ favicon/manifest/theme-color 链接与主题预加载脚本）
+  public/                    品牌静态资源（favicon / apple-touch-icon / PWA 图标与 manifest.json，原样映射到 /admin/）
   vite.config.ts             base '/admin/'、dev/preview 代理、Vitest 配置
   tsconfig.json              strict TypeScript
   package.json / package-lock.json
-  scripts/check-dist.mjs     构建产物自包含检查
+  scripts/check-dist.mjs     构建产物自包含与品牌资源检查
   src/
     main.tsx                 React 入口
     App.tsx                  会话检查、登录/主界面切换、全局 401 与 toast
@@ -138,6 +160,6 @@ admin-web/
 
 ## 构建与部署
 
-- `npm run build` 生成 `admin-web/dist/`（`index.html` + `assets/index-<hash>.js` + `assets/index-<hash>.css`），**不提交到仓库**；由 Dockerfile / 部署阶段构建并复制到服务端 `DIST_ADMIN_STATIC_DIR`（默认 `/usr/local/share/dist-admin`），由 Go 服务在 `/admin/` 下提供（`index.html` no-cache、带 hash 的 assets immutable）。
-- 产物仅引用 `/admin/assets/*`（由 `npm run check:dist` 校验）；JS 中的 `http://www.w3.org/...` 字符串为 React 内置 SVG/XML 命名空间，不产生任何网络请求；示例占位符 URL（如发布页地址 input placeholder）仅为界面文案。
+- `npm run build` 生成 `admin-web/dist/`（`index.html` + `assets/index-<hash>.js` + `assets/index-<hash>.css` + 原样复制到 `dist/` 根的 `public/` 品牌资源），**不提交到仓库**；由 Dockerfile / 部署阶段构建并复制到服务端 `DIST_ADMIN_STATIC_DIR`（默认 `/usr/local/share/dist-admin`），由 Go 服务在 `/admin/` 下提供（`index.html` 与品牌资源 no-cache、带 hash 的 assets immutable）。
+- 产物仅引用 `/admin/assets/*` 与 `/admin/` 本地品牌静态资源（favicon.ico、favicon-*.png、apple-touch-icon.png、manifest.json，由 `npm run check:dist` 校验）；JS 中的 `http://www.w3.org/...` 字符串为 React 内置 SVG/XML 命名空间，不产生任何网络请求；示例占位符 URL（如发布页地址 input placeholder）仅为界面文案。
 - 浏览器目标：现代桌面浏览器（Chrome / Safari / Firefox / Edge），`backdrop-filter` 不可用时自动回退为不透明窗口；管理端按 1440 桌面优化，同时提供窄屏回退布局。

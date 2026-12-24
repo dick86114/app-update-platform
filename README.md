@@ -1,10 +1,10 @@
-# app-update-platform
+# applish
 
-General-purpose app update distribution platform: a small Go publish service
-(static JSON pointers + installer files), a web management console
-(`/admin`, built from `admin-web/`), a public download landing page (editorial
-「方向 B」 design), OpenResty configuration templates, a systemd unit, a
-Docker Compose deployment, a reusable composite GitHub Action and a publish
+applish is a general-purpose app update distribution platform: a small Go
+publish service (static JSON pointers + installer files), a web management
+console (`/admin`, built from `admin-web/`), a public download landing page
+(editorial 「方向 B」 design), OpenResty configuration templates, a systemd unit,
+a Docker Compose deployment, a reusable composite GitHub Action and a publish
 script.
 
 The read path (update checks, downloads, landing pages, uploaded icons) is
@@ -189,7 +189,7 @@ PATCH, profile update and icon change. Upgrading to **0.2.1** automatically
 generates `history.json` for existing data on startup — including versions
 already synchronized before the upgrade — without re-publishing; a failure in
 one directory is logged and does not block startup. The index lists only
-versions synced to the distribution platform (semver descending, at most 100
+versions synced to applish (semver descending, at most 100
 entries, no assets); older GitHub-only versions remain on GitHub. Verify after
 upgrading:
 
@@ -247,9 +247,9 @@ first, then pull and recreate the container so the new env file is loaded, and
 sign in at `https://<domain>/admin`:
 
 ```bash
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull && \
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml up -d --force-recreate
 # verify: https://<domain>/admin (management console login) and /api/v1/health
 ```
@@ -264,7 +264,7 @@ supported.
 
 [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml)
 builds the root `Dockerfile` for `linux/amd64` and `linux/arm64` and publishes
-`<DOCKERHUB_USERNAME>/app-update-platform` to Docker Hub:
+`<DOCKERHUB_USERNAME>/applish` to Docker Hub:
 
 - **Secrets** (Settings → Secrets and variables → Actions):
   `DOCKERHUB_USERNAME` (Docker Hub username) and `DOCKERHUB_TOKEN` (Docker Hub
@@ -283,14 +283,14 @@ builds the root `Dockerfile` for `linux/amd64` and `linux/arm64` and publishes
 Pull a published image and deploy it (local `--build` remains supported):
 
 ```bash
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml pull
-DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/app-update-platform" DIST_IMAGE_TAG="<version>" \
+DIST_IMAGE_REPO="<DOCKERHUB_USERNAME>/applish" DIST_IMAGE_TAG="<version>" \
   docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate
 ```
 
 `deploy/docker-compose.yml` resolves the image as
-`${DIST_IMAGE_REPO:-app-update-platform/dist-publisher}:${DIST_IMAGE_TAG:-latest}`;
+`${DIST_IMAGE_REPO:-applish/dist-publisher}:${DIST_IMAGE_TAG:-latest}`;
 the default repository is a local-build placeholder. See
 [`deploy/README.md`](deploy/README.md#42-docker-hub-image-publishing-and-pull-based-deployment)
 for the full publish/pull runbook.
@@ -298,7 +298,7 @@ for the full publish/pull runbook.
 ## Using the composite action (from a release workflow)
 
 ```yaml
-- uses: dick86114/app-update-platform/actions/publish-dist@<ref>
+- uses: dick86114/applish/actions/publish-dist@<ref>
   with:
     base-url: https://download.example.com
     token: ${{ secrets.DIST_PUBLISH_TOKEN }}

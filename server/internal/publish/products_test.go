@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/auth"
-	"github.com/dick86114/app-update-platform/server/internal/config"
+	"github.com/dick86114/applish/server/internal/auth"
+	"github.com/dick86114/applish/server/internal/config"
 )
 
 func isLowerHex(s string, n int) bool {

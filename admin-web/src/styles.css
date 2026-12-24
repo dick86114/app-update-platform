@@ -514,7 +514,7 @@ a { color: inherit; }
 }
 .workspace-state h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
 .workspace-state p { margin: 0; max-width: 460px; font-size: 14px; line-height: 1.55; color: var(--muted); }
-.state-mark { width: 64px; height: 64px; border-radius: 16px; box-shadow: var(--shadow-icon); flex: 0 0 auto; }
+.state-mark { width: 64px; height: 64px; border-radius: 16px; box-shadow: var(--shadow-icon); flex: 0 0 auto; display: block; object-fit: contain; }
 .state-actions { display: flex; gap: 8px; margin-top: 4px; }
 
 /* ---- Modals ---- */
@@ -889,7 +889,7 @@ a { color: inherit; }
 }
 .login-brand { display: flex; align-items: center; gap: 14px; }
 .login-mark { width: 56px; height: 56px; border-radius: 15px; overflow: hidden; box-shadow: var(--shadow-icon); flex: 0 0 auto; }
-.login-mark svg { display: block; width: 100%; height: 100%; }
+.login-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .login-kicker { margin: 0 0 1px; font-size: 12.5px; font-weight: 600; color: var(--muted); font-family: var(--mono); }
 .login-brand h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -0.022em; }
 .login-desc { margin: 0; font-size: 14px; line-height: 1.55; color: var(--muted); }

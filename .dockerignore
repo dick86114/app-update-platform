@@ -1,5 +1,6 @@
 # The image needs the Go server sources under server/ and the admin-web build
-# inputs (package files, config and src/). Whitelist those paths and keep
+# inputs (package files, config, src/ and public/ brand assets). Whitelist
+# those paths and keep
 # everything else (git metadata, deploy env files, local data, docs, CI,
 # caches, screenshots) out of the build context.
 *
@@ -9,6 +10,8 @@
 !admin-web/package.json
 !admin-web/package-lock.json
 !admin-web/index.html
+!admin-web/public
+!admin-web/public/**
 !admin-web/tsconfig.json
 !admin-web/vite.config.ts
 !admin-web/src

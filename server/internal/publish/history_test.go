@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/auth"
-	"github.com/dick86114/app-update-platform/server/internal/config"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/auth"
+	"github.com/dick86114/applish/server/internal/config"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 func decodeHistory(t *testing.T, raw []byte) History {

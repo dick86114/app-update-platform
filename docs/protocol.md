@@ -1,7 +1,7 @@
 # Distribution Protocol (schemaVersion 1)
 
 This document defines the URL contract, manifest schema, publish/rollback API,
-error codes and security model of the app update distribution platform.
+error codes and security model of applish.
 
 ## 1. Architecture
 
@@ -218,7 +218,7 @@ Generation and coverage:
   `product`/`platform`/`channel`/`version`. Unreadable, corrupt or
   identity-mismatched files are skipped and logged with a server-side warning
   (the same rules the landing page uses for its history list).
-- **Coverage**: only versions synchronized to the distribution platform appear
+- **Coverage**: only versions synchronized to applish appear
   in `history.json`. Older GitHub-only releases are not included; clients may
   fall back to the GitHub release list when the distribution origin fails.
 - **Ordering and limit**: semantic-version descending (`6.5.10` before

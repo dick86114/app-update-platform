@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 func TestValidateInputHappyPath(t *testing.T) {

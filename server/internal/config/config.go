@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 // Defaults for the publisher.

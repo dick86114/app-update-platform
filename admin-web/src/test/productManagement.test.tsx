@@ -148,6 +148,12 @@ describe('create product and one-time token', () => {
     await user.type(input, server.token);
     await user.click(screen.getByRole('button', { name: '登录' }));
     expect(await screen.findByRole('heading', { name: '尚未配置产品' })).toBeInTheDocument();
+    const emptyState = screen.getByRole('heading', { name: '尚未配置产品' }).closest('.workspace-state');
+    const emptyMark = emptyState?.querySelector('img');
+    expect(emptyMark).not.toBeNull();
+    expect(emptyMark).toHaveAttribute('src', '/admin/icon-192x192.png');
+    expect(emptyMark).toHaveClass('state-mark');
+    expect(emptyState?.querySelector('svg')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: '新增产品' }));
     const dialog = await screen.findByRole('dialog', { name: '新增产品' });

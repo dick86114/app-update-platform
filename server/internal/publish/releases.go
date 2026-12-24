@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
-	"github.com/dick86114/app-update-platform/server/internal/profile"
+	"github.com/dick86114/applish/server/internal/atomicfile"
+	"github.com/dick86114/applish/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/profile"
 )
 
 // Release is a stored manifest plus whether the channel's latest.json points

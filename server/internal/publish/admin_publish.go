@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/atomicfile"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 const (

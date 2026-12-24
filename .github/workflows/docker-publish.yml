@@ -1,7 +1,7 @@
 # Build and publish the dist-publisher image to Docker Hub on version tags or
 # manual dispatch.
 #
-# Image name: <DOCKERHUB_USERNAME>/app-update-platform
+# Image name: <DOCKERHUB_USERNAME>/applish
 # Required repository secrets (Settings -> Secrets and variables -> Actions):
 #   DOCKERHUB_USERNAME — Docker Hub username (also the image namespace)
 #   DOCKERHUB_TOKEN    — Docker Hub Access Token with Read & Write permission
@@ -126,7 +126,7 @@ jobs:
     # The image name embeds the DOCKERHUB_USERNAME secret, so it is built in
     # job-level env here (never via job outputs).
     env:
-      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/app-update-platform
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/applish
     strategy:
       # Do not cancel the other architecture when one fails; merge is skipped
       # by needs when either build fails.
@@ -198,7 +198,7 @@ jobs:
     runs-on: ubuntu-latest
     # Same as build: the image name embeds the DOCKERHUB_USERNAME secret.
     env:
-      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/app-update-platform
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/applish
     steps:
       - name: Download architecture digests
         uses: actions/download-artifact@v4

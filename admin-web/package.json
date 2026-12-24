@@ -1,8 +1,8 @@
 {
-  "name": "app-update-platform-admin-web",
+  "name": "applish-admin-web",
   "private": true,
   "version": "0.2.0",
-  "description": "Admin web UI for app-update-platform (React + TypeScript + Vite)",
+  "description": "Admin web UI for applish (React + TypeScript + Vite)",
   "type": "module",
   "engines": {
     "node": ">=20.19.0",

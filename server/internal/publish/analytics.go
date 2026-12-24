@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/manifest"
 )
 
 const analyticsSampleNote = "活跃/版本/留存数据仅来自开启匿名使用统计的设备样本；下载与检查为服务端请求计数"

@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/atomicfile"
-	"github.com/dick86114/app-update-platform/server/internal/auth"
-	"github.com/dick86114/app-update-platform/server/internal/manifest"
-	"github.com/dick86114/app-update-platform/server/internal/profile"
+	"github.com/dick86114/applish/server/internal/atomicfile"
+	"github.com/dick86114/applish/server/internal/auth"
+	"github.com/dick86114/applish/server/internal/manifest"
+	"github.com/dick86114/applish/server/internal/profile"
 )
 
 const (

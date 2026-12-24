@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dick86114/app-update-platform/server/internal/admin"
-	"github.com/dick86114/app-update-platform/server/internal/config"
+	"github.com/dick86114/applish/server/internal/admin"
+	"github.com/dick86114/applish/server/internal/config"
 )
 
 const (
