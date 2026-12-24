@@ -117,6 +117,8 @@ type viewPage struct {
 	Monogram           string
 	Tagline            string
 	IconURL            string
+	FaviconType        string
+	FaviconHref        template.URL
 	WebsiteURL         string
 	ReleasesURL        string
 	HeroLead           string
@@ -148,6 +150,7 @@ var pageTemplate = template.Must(template.New("landing").Funcs(template.FuncMap{
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{.ProductName}} 下载</title>
+<link rel="icon" type="{{.FaviconType}}" href="{{.FaviconHref}}">
 <style>
 :root {
   color-scheme: light dark;
@@ -842,12 +845,17 @@ func Render(page Page) ([]byte, error) {
 		name = page.Product
 	}
 	tagline := strings.TrimSpace(page.Tagline)
+	mono := monogram(name)
+	iconURL := safeIconURL(page.Product, page.IconURL)
+	faviconType, faviconHref := favicon(iconURL, mono)
 	vp := viewPage{
 		Product:     page.Product,
 		ProductName: name,
-		Monogram:    monogram(name),
+		Monogram:    mono,
 		Tagline:     tagline,
-		IconURL:     safeIconURL(page.Product, page.IconURL),
+		IconURL:     iconURL,
+		FaviconType: faviconType,
+		FaviconHref: faviconHref,
 		WebsiteURL:  safeHTTPURL(page.WebsiteURL),
 		ReleasesURL: safeHTTPURL(page.ReleasesURL),
 		GeneratedAt: formatTime(page.GeneratedAt.UTC().Format(time.RFC3339)),
@@ -1107,6 +1115,70 @@ func safeIconURL(product, raw string) string {
 		return raw
 	}
 	return ""
+}
+
+// favicon returns the MIME type and href for the single <link rel="icon"> in
+// the page head. A validated uploaded product icon is used directly (relative
+// to the server root); without one it falls back to an inline SVG data URI
+// carrying the product monogram, keeping the page free of external resources.
+func favicon(iconURL, mono string) (string, template.URL) {
+	if iconURL != "" {
+		if strings.HasSuffix(iconURL, ".jpg") {
+			return "image/jpeg", template.URL(iconURL)
+		}
+		return "image/png", template.URL(iconURL)
+	}
+	return "image/svg+xml", defaultFavicon(mono)
+}
+
+// defaultFavicon builds a self-contained SVG favicon matching the landing
+// page's monogram tile (dark-to-blue gradient, white bold letter). Only
+// system fonts are referenced; the namespace URI is an identifier, not a
+// fetched resource.
+func defaultFavicon(mono string) template.URL {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
+		`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+		`<stop offset="0" stop-color="#1c2532"/><stop offset="1" stop-color="#2f6fed"/>` +
+		`</linearGradient></defs>` +
+		`<rect width="64" height="64" rx="14" fill="url(#g)"/>` +
+		`<text x="32" y="32" text-anchor="middle" dominant-baseline="central" fill="#fff" ` +
+		`font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif" ` +
+		`font-size="34" font-weight="700">` + xmlText(mono) + `</text></svg>`
+	return template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg)))
+}
+
+// xmlText escapes s for use as XML text content and replaces characters that
+// are not valid in XML 1.0 with "?".
+func xmlText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '&':
+			b.WriteString("&amp;")
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '"':
+			b.WriteString("&quot;")
+		case '\'':
+			b.WriteString("&apos;")
+		default:
+			if !validXMLRune(r) {
+				b.WriteString("?")
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func validXMLRune(r rune) bool {
+	return r == '\t' || r == '\n' || r == '\r' ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
 }
 
 // QRDataURI encodes content as a QR code PNG and returns a data: URI that can

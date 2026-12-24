@@ -626,7 +626,10 @@ rollback, release patch, profile update and icon change for that product:
   icon URLs are dropped. `websiteURL`, `releasesURL` and platform
   `releasePageURL` are rendered only when they pass the absolute `http(s)` URL
   check (host present, no userinfo/control characters); invalid/unsafe values
-  are hidden. All text and attributes are escaped via `html/template`.
+  are hidden. All text and attributes are escaped via `html/template`. The
+  page's single `<link rel="icon">` uses the uploaded product icon with its
+  MIME type (`image/png` / `image/jpeg`); without an icon it falls back to an
+  inline base64 SVG monogram data URI, still with zero external resources.
 - **Only the `stable` channel is shown.** For each platform the page shows the
   `stable` channel's `latest.json` and the `stable` versions directory. Other
   channels (`beta`, `preview`, ...) are still published and readable through
